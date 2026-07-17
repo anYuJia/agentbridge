@@ -19,6 +19,7 @@ type Config struct {
 	Session  SessionConfig  `yaml:"session"`
 	Security SecurityConfig `yaml:"security"`
 	Adapters AdaptersConfig `yaml:"adapters"`
+	Routing  RoutingConfig  `yaml:"routing"`
 }
 
 type ServerConfig struct {
@@ -47,6 +48,8 @@ type SecurityConfig struct {
 
 type AdaptersConfig struct {
 	Antigravity AntigravityConfig `yaml:"antigravity"`
+	Claude      ClaudeConfig      `yaml:"claude"`
+	Codex       CodexConfig       `yaml:"codex"`
 }
 
 type AntigravityConfig struct {
@@ -61,6 +64,31 @@ type AntigravityConfig struct {
 	Environment                map[string]string `yaml:"environment"`
 }
 
+type ClaudeConfig struct {
+	Enabled                    bool              `yaml:"enabled"`
+	Binary                     string            `yaml:"binary"`
+	Model                      string            `yaml:"model"`
+	PermissionMode             string            `yaml:"permission_mode"`
+	DangerouslySkipPermissions bool              `yaml:"dangerously_skip_permissions"`
+	MaxBudgetUSD               float64           `yaml:"max_budget_usd"`
+	Environment                map[string]string `yaml:"environment"`
+}
+
+type CodexConfig struct {
+	Enabled        bool              `yaml:"enabled"`
+	Binary         string            `yaml:"binary"`
+	Model          string            `yaml:"model"`
+	SandboxMode    string            `yaml:"sandbox_mode"`
+	ApprovalPolicy string            `yaml:"approval_policy"`
+	FullAuto       bool              `yaml:"full_auto"`
+	Environment    map[string]string `yaml:"environment"`
+}
+
+type RoutingConfig struct {
+	DefaultStrategy string         `yaml:"default_strategy"`
+	Weights         map[string]int `yaml:"weights"`
+}
+
 func Default() Config {
 	return Config{
 		Server:  ServerConfig{Name: "agentbridge"},
@@ -72,14 +100,41 @@ func Default() Config {
 			AllowShell:    false,
 			AllowedRoots:  []string{"."},
 		},
-		Adapters: AdaptersConfig{Antigravity: AntigravityConfig{
-			Enabled:      true,
-			Binary:       "agy",
-			Mode:         "plan",
-			Sandbox:      true,
-			PrintTimeout: 5 * time.Minute,
-			Environment:  map[string]string{},
-		}},
+		Adapters: AdaptersConfig{
+			Antigravity: AntigravityConfig{
+				Enabled:      true,
+				Binary:       "agy",
+				Mode:         "plan",
+				Sandbox:      true,
+				PrintTimeout: 5 * time.Minute,
+				Environment:  map[string]string{},
+			},
+			Claude: ClaudeConfig{
+				Enabled:                    false,
+				Binary:                     "claude",
+				PermissionMode:             "plan",
+				DangerouslySkipPermissions: false,
+				MaxBudgetUSD:               0,
+				Environment:                map[string]string{},
+			},
+			Codex: CodexConfig{
+				Enabled:        false,
+				Binary:         "codex",
+				Model:          "",
+				SandboxMode:    "read-only",
+				ApprovalPolicy: "",
+				FullAuto:       false,
+				Environment:    map[string]string{},
+			},
+		},
+		Routing: RoutingConfig{
+			DefaultStrategy: "auto",
+			Weights: map[string]int{
+				"agy":    100,
+				"claude": 90,
+				"codex":  80,
+			},
+		},
 	}
 }
 
@@ -103,6 +158,7 @@ func Load(path string) (Config, error) {
 	if err := cfg.resolvePaths(path); err != nil {
 		return Config{}, err
 	}
+	cfg.normalizeWeights()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -124,6 +180,19 @@ func (c *Config) resolvePaths(configPath string) error {
 		}
 	}
 	return nil
+}
+
+// normalizeWeights normalizes adapter name aliases in routing weights.
+// "antigravity" is aliased to "agy" so that a weight entry for "antigravity"
+// actually applies to the "agy" adapter.
+func (c *Config) normalizeWeights() {
+	for name := range c.Routing.Weights {
+		normalized := strings.ToLower(strings.TrimSpace(name))
+		if normalized == "antigravity" {
+			c.Routing.Weights["agy"] = c.Routing.Weights[name]
+			delete(c.Routing.Weights, name)
+		}
+	}
 }
 
 func (c Config) Validate() error {
@@ -174,5 +243,75 @@ func (c Config) Validate() error {
 			return errors.New("adapters.antigravity.print_timeout must be positive")
 		}
 	}
+	if c.Adapters.Claude.Enabled {
+		if c.Adapters.Claude.Binary == "" {
+			return errors.New("adapters.claude.binary must not be empty")
+		}
+		switch c.Adapters.Claude.PermissionMode {
+		case "acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan":
+		default:
+			return fmt.Errorf("unsupported Claude permission mode %q", c.Adapters.Claude.PermissionMode)
+		}
+		if !c.Security.AllowShell && c.Adapters.Claude.PermissionMode != "plan" {
+			return errors.New("Claude permission mode must be plan when security.allow_shell is false")
+		}
+		if c.Adapters.Claude.DangerouslySkipPermissions {
+			if !c.Security.AllowShell {
+				return errors.New("dangerously_skip_permissions requires security.allow_shell to be true")
+			}
+		}
+	}
+	if c.Adapters.Codex.Enabled {
+		if c.Adapters.Codex.Binary == "" {
+			return errors.New("adapters.codex.binary must not be empty")
+		}
+		// Validate sandbox_mode
+		switch c.Adapters.Codex.SandboxMode {
+		case "", "read-only", "workspace-write", "danger-full-access":
+		default:
+			return fmt.Errorf("unsupported Codex sandbox_mode %q", c.Adapters.Codex.SandboxMode)
+		}
+		// When allow_shell is false, only read-only sandbox_mode is allowed.
+		if !c.Security.AllowShell && c.Adapters.Codex.SandboxMode == "danger-full-access" {
+			return errors.New("Codex sandbox_mode danger-full-access requires security.allow_shell to be true")
+		}
+		if !c.Security.AllowShell && c.Adapters.Codex.SandboxMode == "workspace-write" {
+			return errors.New("Codex sandbox_mode workspace-write requires security.allow_shell to be true")
+		}
+		// full_auto (deprecated) gates: requires allow_shell.
+		if c.Adapters.Codex.FullAuto && !c.Security.AllowShell {
+			return errors.New("Codex full_auto requires security.allow_shell to be true")
+		}
+		// Validate approval_policy (maps to --ask-for-approval).
+		if c.Adapters.Codex.ApprovalPolicy != "" {
+			allowedPolicies := map[string]bool{
+				"untrusted": true, "on-request": true, "never": true,
+			}
+			if !allowedPolicies[c.Adapters.Codex.ApprovalPolicy] {
+				return fmt.Errorf("unsupported Codex approval_policy %q (valid: untrusted, on-request, never)", c.Adapters.Codex.ApprovalPolicy)
+			}
+			// "never" is the most permissive — skips user approval for file edits and commands.
+			if !c.Security.AllowShell && c.Adapters.Codex.ApprovalPolicy == "never" {
+				return errors.New("Codex approval_policy never requires security.allow_shell to be true")
+			}
+		}
+	}
+
+	switch c.Routing.DefaultStrategy {
+	case "manual", "auto", "weighted", "":
+	default:
+		return fmt.Errorf("unsupported default routing strategy %q", c.Routing.DefaultStrategy)
+	}
+
+	for adapterName, weight := range c.Routing.Weights {
+		if weight < 0 {
+			return fmt.Errorf("routing weight for %q must not be negative: %d", adapterName, weight)
+		}
+		normalized := strings.ToLower(strings.TrimSpace(adapterName))
+		if normalized != "agy" && normalized != "antigravity" && normalized != "claude" && normalized != "codex" {
+			return fmt.Errorf("unknown adapter %q in routing weights", adapterName)
+		}
+	}
+
 	return nil
 }

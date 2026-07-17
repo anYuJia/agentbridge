@@ -66,6 +66,14 @@ MCP tool calls have a final response rather than an open response body. Incremen
 
 AgentBridge owns portable session history rather than depending on each CLI's resume format. This gives all adapters one contract and avoids coupling stable session IDs to vendor-specific session storage. v0.1 injects bounded prior exchanges into the next prompt. A later context service can add summarization, token accounting, encryption, and per-adapter native session optimization.
 
+## v0.2 Multi-Agent Routing and Capabilities
+
+v0.2 introduces capability-aware routing and multiple adapters:
+
+- **Adapter Capabilities**: Every adapter implements `Capabilities() agent.Capabilities` to announce its features (e.g., CodeReview, ArchitectureReview, Research, Shell, Streaming, NativeSessions).
+- **Deterministic Router**: The `router` package resolves routing requests dynamically using manual, auto, or weighted strategies based on configured weights and health states. Routing relies on deterministic constraints and stable sorting for tie-breakers rather than calling an LLM.
+- **Claude Code Adapter**: Integrates Anthropic's Claude Code CLI inside the runtime, utilizing non-interactive `stream-json` output, private stdin execution, process group termination upon context cancellation, and concurrent stderr draining.
+
 ## Dependency choices
 
 - Official `github.com/modelcontextprotocol/go-sdk` v1.3.1: stable release compatible with Go 1.23.

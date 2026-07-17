@@ -21,7 +21,7 @@ Kubernetes provides a runtime for containers. Nginx routes network traffic. Agen
                     /     |      \
              sessions  policies  adapters
                           |
-                 Antigravity CLI (agy)
+                 Antigravity CLI (agy) / Claude Code / Codex CLI
 ```
 
 ## Why AgentBridge
@@ -49,11 +49,12 @@ AgentBridge separates those concerns:
 | Streaming step and tool progress | Yes |
 | Persistent sessions | SQLite |
 | Workspace allowlist | Yes |
-| Configurable permissions | Yes |
-| Claude Code, Codex, Aider, OpenCode adapters | Planned |
-| A2A and remote workers | Planned |
+| Claude Code adapter (`claude`) | Yes (v0.2) |
+| OpenAI Codex CLI adapter (`codex`) | Yes (v0.3, JSONL streaming) |
 
 Antigravity 1.1.3 streams execution steps and tool state. Assistant text is returned in the final `result.response`, so clients receive live operational progress followed by the complete answer.
+
+The Codex CLI adapter uses `codex exec --json` and maps newline-delimited JSON events to AgentBridge stream events. Known event types (assistant messages, tool calls, status progress) are mapped to `EventText`, `EventTool`, or `EventStatus` respectively. Unknown event types are safely ignored. If a JSON parse error occurs, the stream returns a clear protocol error rather than dropping the data.
 
 ## Quick Start
 
@@ -113,20 +114,80 @@ Start the server manually with:
 
 ## Tool Contract
 
-AgentBridge exposes `ask_agent`:
+AgentBridge exposes `ask_agent` to interact with CLI agents:
 
 ```json
 {
-  "agent": "agy",
+  "agent": "optional-agent-name",
+  "strategy": "manual|auto|weighted",
+  "task_type": "general|code_review|architecture_review|research",
   "prompt": "Review this project's concurrency design.",
   "workspace": "/absolute/path/to/project",
   "session_id": "optional-session-uuid"
 }
 ```
 
-`agent` defaults to `agy`; `antigravity` is accepted as an alias. Omit `session_id` to create a session, then reuse the returned ID to continue the bounded conversation history.
+- **`agent`**: Explicit target agent name (e.g. `agy`, `claude`, `codex`). Defaults to `agy` if omitted and `strategy` is `manual` or not set.
+- **`strategy`**: Routing strategy.
+  - `manual`: Direct routing to the specified `agent`.
+  - `auto` (default): Deterministically selects the best healthy agent according to `task_type` capabilities and configured weights.
+  - `weighted`: Selects from healthy matching agents based on weight configuration.
+- **`task_type`**: Task profiles mapping to required capabilities (`general`, `code_review`, `architecture_review`, `research`).
+- **`session_id`**: Reusable session UUID to continue the conversation.
 
-When the MCP caller supplies a progress token, AgentBridge emits `notifications/progress` for Antigravity initialization, reasoning steps, and tool activity.
+When the MCP caller supplies a progress token, AgentBridge emits `notifications/progress` for agent initialization, reasoning steps, and tool activity.
+
+AgentBridge also exposes `list_agents` to check status and metadata of registered agents:
+
+Example call result:
+```json
+{
+  "agents": [
+    {
+      "name": "agy",
+      "enabled": true,
+      "healthy": true,
+      "capabilities": {
+        "CodeReview": true,
+        "ArchitectureReview": true,
+        "Research": true,
+        "Shell": true,
+        "Streaming": true,
+        "NativeSessions": false
+      },
+      "configured_weight": 100
+    },
+    {
+      "name": "claude",
+      "enabled": true,
+      "healthy": true,
+      "capabilities": {
+        "CodeReview": true,
+        "ArchitectureReview": true,
+        "Research": true,
+        "Shell": true,
+        "Streaming": true,
+        "NativeSessions": false
+      },
+      "configured_weight": 90
+    },
+    {
+      "name": "codex",
+      "enabled": false,
+      "healthy": false,
+      "capabilities": {
+        "CodeReview": true,
+        "ArchitectureReview": true,
+        "Research": true,
+        "Shell": false,
+        "Streaming": true,
+        "NativeSessions": false
+      },
+      "configured_weight": 80
+    }
+  ]
+}
+```
 
 ## Configuration
 
@@ -162,6 +223,29 @@ adapters:
     dangerously_skip_permissions: false
     print_timeout: 5m
     environment: {}
+  claude:
+    enabled: false
+    binary: claude
+    model: ""
+    permission_mode: plan
+    dangerously_skip_permissions: false
+    max_budget_usd: 0
+    environment: {}
+  codex:
+    enabled: false
+    binary: codex
+    model: ""
+    sandbox_mode: read-only
+    approval_policy: ""
+    full_auto: false
+    environment: {}
+
+routing:
+  default_strategy: auto
+  weights:
+    agy: 100
+    claude: 90
+    codex: 80
 ```
 
 Environment variables are expanded at startup. Unknown YAML fields are rejected to prevent misspelled security settings from silently falling back to defaults.
@@ -176,7 +260,20 @@ Antigravity execution permissions are configurable through three adapter setting
 | `sandbox` | `true`, `false` | Enables Antigravity terminal restrictions |
 | `dangerously_skip_permissions` | `true`, `false` | Auto-approves Antigravity tool permission requests |
 
-`security.allow_shell` is the upper policy gate. When it is `false`, AgentBridge requires `mode: plan` and rejects permission bypass. Enabling `dangerously_skip_permissions` also requires `sandbox: true`.
+Codex CLI permissions are configured through adapter settings that map to official CLI flags:
+
+| Setting | Values | Maps to | Purpose |
+| --- | --- | --- | --- |
+| `sandbox_mode` | `read-only`, `workspace-write`, `danger-full-access` | `--sandbox <mode>` | Controls filesystem and command isolation |
+| `approval_policy` | `untrusted`, `on-request`, `never` | `--ask-for-approval <policy>` | Controls when Codex asks for user approval |
+| `full_auto` | `true`, `false` | `--full-auto` (deprecated) | Compatibility flag; prefer `sandbox_mode` |
+
+`security.allow_shell` is the upper policy gate. When it is `false`:
+
+- Antigravity requires `mode: plan` and rejects permission bypass
+- Codex requires `sandbox_mode: read-only` (or empty) and rejects `approval_policy: never` and `full_auto: true`
+
+Enabling `dangerously_skip_permissions` also requires Antigravity `sandbox: true`.
 
 The recommended approach is to keep the bypass disabled and configure narrowly scoped Antigravity `permissions.allow` rules in `~/.gemini/antigravity-cli/settings.json`. Headless `agy` cannot show interactive approval prompts.
 
@@ -194,6 +291,9 @@ adapters:
     mode: accept-edits
     sandbox: true
     dangerously_skip_permissions: true
+  codex:
+    sandbox_mode: workspace-write
+    approval_policy: on-request
 ```
 
 Permission bypass is powerful. Use it only inside an isolated environment with restricted mounts, credentials, networking, CPU, memory, and process limits. See [`docs/security.md`](docs/security.md) for the full threat model.
@@ -251,11 +351,10 @@ Adapters own binary discovery, command construction, native event parsing, cance
 
 ## Roadmap
 
-- Claude Code and OpenAI Codex CLI adapters
-- Capability-aware deterministic routing
-- Task profiles for code review, architecture review, and research
-- Streamable HTTP transport with authentication
+- OpenAI additional CLI agent adapters (e.g. Google Gemini CLI, Cursor)
 - External adapter plugin protocol
+- External adapter plugin protocol
+- Streamable HTTP transport with authentication
 - Prometheus metrics and OpenTelemetry tracing
 - Container and platform sandbox profiles
 - A2A protocol, remote workers, and multi-tenant policy

@@ -17,6 +17,7 @@ type stubAdapter struct{ name string }
 var _ adapter.Adapter = (*stubAdapter)(nil)
 
 func (s *stubAdapter) Name() string                      { return s.name }
+func (s *stubAdapter) Capabilities() agent.Capabilities  { return agent.Capabilities{} }
 func (s *stubAdapter) HealthCheck(context.Context) error { return nil }
 func (s *stubAdapter) Execute(context.Context, agent.Request) (agent.Response, error) {
 	return agent.Response{}, nil
@@ -28,6 +29,7 @@ type concurrencyAdapter struct {
 }
 
 func (*concurrencyAdapter) Name() string                      { return "bounded" }
+func (*concurrencyAdapter) Capabilities() agent.Capabilities  { return agent.Capabilities{} }
 func (*concurrencyAdapter) HealthCheck(context.Context) error { return nil }
 func (*concurrencyAdapter) Execute(context.Context, agent.Request) (agent.Response, error) {
 	return agent.Response{}, nil
@@ -59,7 +61,7 @@ func (s *stubAdapter) Stream(context.Context, agent.Request) agent.Stream {
 }
 
 func TestManagerAdapterLookup(t *testing.T) {
-	m, err := agent.NewManager(2, &stubAdapter{name: "agy"})
+	m, err := agent.NewManager(2, []agent.AgentStatus{{Adapter: &stubAdapter{name: "agy"}, Enabled: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +75,7 @@ func TestManagerAdapterLookup(t *testing.T) {
 
 func TestManagerBoundsConcurrency(t *testing.T) {
 	a := &concurrencyAdapter{}
-	m, err := agent.NewManager(3, a)
+	m, err := agent.NewManager(3, []agent.AgentStatus{{Adapter: a, Enabled: true}})
 	if err != nil {
 		t.Fatal(err)
 	}

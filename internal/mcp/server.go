@@ -1,7 +1,9 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 
 	"github.com/anYuJia/agentbridge/internal/agent"
 	"github.com/anYuJia/agentbridge/internal/bridge"
@@ -10,6 +12,8 @@ import (
 
 type AskAgentInput struct {
 	Agent     string `json:"agent,omitempty" jsonschema:"CLI agent name; defaults to agy (Antigravity CLI)"`
+	Strategy  string `json:"strategy,omitempty" jsonschema:"Routing strategy: manual, auto, or weighted"`
+	TaskType  string `json:"task_type,omitempty" jsonschema:"Task profile type: general, code_review, architecture_review, or research"`
 	Prompt    string `json:"prompt" jsonschema:"Task or question for the CLI agent"`
 	Workspace string `json:"workspace,omitempty" jsonschema:"Absolute or allowed-root-relative project directory; defaults to the server working directory"`
 	SessionID string `json:"session_id,omitempty" jsonschema:"AgentBridge session UUID to continue; omit to create a session"`
@@ -20,6 +24,12 @@ type AskAgentOutput struct {
 	Agent      string `json:"agent"`
 	Content    string `json:"content"`
 	DurationMS int64  `json:"duration_ms"`
+}
+
+type ListAgentsInput struct{}
+
+type ListAgentsOutput struct {
+	Agents []bridge.AgentInfo `json:"agents"`
 }
 
 type Server struct {
@@ -36,6 +46,8 @@ func New(name, version string, service *bridge.Service) *Server {
 		var progress float64
 		response, err := service.Ask(ctx, bridge.AskRequest{
 			Agent:     input.Agent,
+			Strategy:  input.Strategy,
+			TaskType:  input.TaskType,
 			Prompt:    input.Prompt,
 			Workspace: input.Workspace,
 			SessionID: input.SessionID,
@@ -63,6 +75,21 @@ func New(name, version string, service *bridge.Service) *Server {
 			Content: []mcp.Content{&mcp.TextContent{Text: response.Content}},
 		}, output, nil
 	})
+
+	mcp.AddTool(protocol, &mcp.Tool{
+		Name:        "list_agents",
+		Description: "List all supported CLI agents, their enabled/healthy status, capabilities, and configured weights.",
+	}, func(ctx context.Context, request *mcp.CallToolRequest, input ListAgentsInput) (*mcp.CallToolResult, ListAgentsOutput, error) {
+		agents := service.ListAgents(ctx)
+		var text bytes.Buffer
+		for _, info := range agents {
+			text.WriteString(fmt.Sprintf("- Name: %s, Enabled: %t, Healthy: %t, Weight: %d\n", info.Name, info.Enabled, info.Healthy, info.ConfiguredWeight))
+		}
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: text.String()}},
+		}, ListAgentsOutput{Agents: agents}, nil
+	})
+
 	return &Server{protocol: protocol}
 }
 

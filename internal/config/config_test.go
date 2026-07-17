@@ -58,3 +58,187 @@ func TestDangerousPermissionsRequireShellAndSandbox(t *testing.T) {
 		t.Fatalf("explicit sandboxed permission bypass was rejected: %v", err)
 	}
 }
+
+func TestConfigNormalizesAntigravityToAgyInWeights(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	yamlContent := `
+adapters:
+  antigravity:
+    enabled: true
+    binary: agy
+    mode: plan
+    sandbox: true
+    print_timeout: 5m
+    environment: {}
+
+routing:
+  weights:
+    antigravity: 50
+    claude: 100
+`
+	if err := os.WriteFile(path, []byte(yamlContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load with antigravity weight: %v", err)
+	}
+	// "antigravity" should be normalized to "agy"
+	w, ok := cfg.Routing.Weights["agy"]
+	if !ok {
+		t.Fatal("normalized weight key 'agy' not found; antigravity was silently ignored")
+	}
+	if w != 50 {
+		t.Errorf("expected weight 50 for agy, got %d", w)
+	}
+	// The original "antigravity" key should be removed
+	if _, exists := cfg.Routing.Weights["antigravity"]; exists {
+		t.Error("original 'antigravity' key still present after normalization")
+	}
+	if _, exists := cfg.Routing.Weights["claude"]; !exists {
+		t.Error("claude weight was removed by normalization")
+	}
+}
+
+func TestConfigRejectsUnknownAdapterInWeights(t *testing.T) {
+	cfg := config.Default()
+	cfg.Routing.Weights["unknown_adapter"] = 10
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected validation error for unknown adapter in weights")
+	}
+}
+
+func TestConfigCodexDefaultDisabled(t *testing.T) {
+	cfg := config.Default()
+	if cfg.Adapters.Codex.Enabled {
+		t.Error("codex adapter should be disabled by default")
+	}
+	if cfg.Adapters.Codex.Binary != "codex" {
+		t.Errorf("expected default binary 'codex', got %q", cfg.Adapters.Codex.Binary)
+	}
+	if cfg.Adapters.Codex.SandboxMode != "read-only" {
+		t.Errorf("expected default sandbox_mode 'read-only', got %q", cfg.Adapters.Codex.SandboxMode)
+	}
+}
+
+func TestConfigCodexRequiresBinaryWhenEnabled(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.Binary = ""
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "binary must not be empty") {
+		t.Fatalf("expected empty binary error, got: %v", err)
+	}
+}
+
+func TestConfigCodexRejectsInvalidSandboxMode(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.SandboxMode = "invalid_mode"
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "unsupported Codex sandbox_mode") {
+		t.Fatalf("expected unsupported sandbox_mode error, got: %v", err)
+	}
+}
+
+func TestConfigCodexDangerFullAccessRequiresAllowShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.SandboxMode = "danger-full-access"
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "danger-full-access") {
+		t.Fatalf("expected danger-full-access requires allow_shell, got: %v", err)
+	}
+}
+
+func TestConfigCodexWorkspaceWriteRequiresAllowShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.SandboxMode = "workspace-write"
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "workspace-write") {
+		t.Fatalf("expected workspace-write requires allow_shell, got: %v", err)
+	}
+}
+
+func TestConfigCodexReadOnlyAllowedWithoutShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.SandboxMode = "read-only"
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("read-only sandbox should be allowed without shell: %v", err)
+	}
+}
+
+func TestConfigCodexFullAutoRequiresAllowShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.FullAuto = true
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "full_auto") {
+		t.Fatalf("expected full_auto requires allow_shell, got: %v", err)
+	}
+}
+
+func TestConfigCodexRejectsInvalidApprovalPolicy(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.ApprovalPolicy = "invalid_policy"
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "unsupported Codex approval_policy") {
+		t.Fatalf("expected unsupported approval_policy error, got: %v", err)
+	}
+}
+
+func TestConfigCodexApprovalNeverRequiresAllowShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.ApprovalPolicy = "never"
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "never") {
+		t.Fatalf("expected 'never' approval requires allow_shell, got: %v", err)
+	}
+}
+
+func TestConfigCodexApprovalUntrustedAllowedWithoutShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.ApprovalPolicy = "untrusted"
+	cfg.Adapters.Codex.SandboxMode = "read-only"
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("untrusted approval with read-only should be allowed: %v", err)
+	}
+}
+
+func TestConfigCodexDangerFullAccessAndNeverValidWithShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Security.AllowShell = true
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.SandboxMode = "danger-full-access"
+	cfg.Adapters.Codex.ApprovalPolicy = "never"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("danger-full-access+never with allow_shell should be valid: %v", err)
+	}
+}
+
+func TestConfigWeightsSupportsCodex(t *testing.T) {
+	cfg := config.Default()
+	cfg.Routing.Weights["codex"] = 50
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("codex in routing weights should be valid: %v", err)
+	}
+}
+
+// contains is a helper to avoid importing strings in test helpers
+func contains(s, substr string) bool {
+	return len(s) >= len(substr) && containsInternal(s, substr)
+}
+
+// containsInternal is a simple true O(n*m) contains
+func containsInternal(s, substr string) bool {
+	for i := 0; i <= len(s)-len(substr); i++ {
+		if s[i:i+len(substr)] == substr {
+			return true
+		}
+	}
+	return false
+}
