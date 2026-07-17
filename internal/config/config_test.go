@@ -58,3 +58,52 @@ func TestDangerousPermissionsRequireShellAndSandbox(t *testing.T) {
 		t.Fatalf("explicit sandboxed permission bypass was rejected: %v", err)
 	}
 }
+
+func TestConfigNormalizesAntigravityToAgyInWeights(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	yamlContent := `
+adapters:
+  antigravity:
+    enabled: true
+    binary: agy
+    mode: plan
+    sandbox: true
+    print_timeout: 5m
+    environment: {}
+
+routing:
+  weights:
+    antigravity: 50
+    claude: 100
+`
+	if err := os.WriteFile(path, []byte(yamlContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load with antigravity weight: %v", err)
+	}
+	// "antigravity" should be normalized to "agy"
+	w, ok := cfg.Routing.Weights["agy"]
+	if !ok {
+		t.Fatal("normalized weight key 'agy' not found; antigravity was silently ignored")
+	}
+	if w != 50 {
+		t.Errorf("expected weight 50 for agy, got %d", w)
+	}
+	// The original "antigravity" key should be removed
+	if _, exists := cfg.Routing.Weights["antigravity"]; exists {
+		t.Error("original 'antigravity' key still present after normalization")
+	}
+	if _, exists := cfg.Routing.Weights["claude"]; !exists {
+		t.Error("claude weight was removed by normalization")
+	}
+}
+
+func TestConfigRejectsUnknownAdapterInWeights(t *testing.T) {
+	cfg := config.Default()
+	cfg.Routing.Weights["unknown_adapter"] = 10
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected validation error for unknown adapter in weights")
+	}
+}

@@ -17,25 +17,26 @@ func TestClaudeAdapterStreamsEvents(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "fake-claude")
 	// Real stream-json event format from Claude Code log and documentation
 	script := `#!/bin/sh
-args=" $* "
-case "$args" in *" --print "*) ;; *) exit 10 ;; esac
-case "$args" in *" --output-format stream-json "*) ;; *) exit 11 ;; esac
-case "$args" in *" --include-partial-messages "*) ;; *) exit 12 ;; esac
-case "$args" in *" --verbose "*) ;; *) exit 13 ;; esac
-case "$args" in *" --permission-mode plan "*) ;; *) exit 14 ;; esac
-case "$args" in *" --no-session-persistence "*) ;; *) exit 15 ;; esac
-case "$args" in *" --dangerously-skip-permissions "*) ;; *) exit 16 ;; esac
+	args=" $* "
+	case "$args" in *" --print "*) ;; *) exit 10 ;; esac
+	case "$args" in *" --output-format stream-json "*) ;; *) exit 11 ;; esac
+	case "$args" in *" --include-partial-messages "*) ;; *) exit 12 ;; esac
+	case "$args" in *" --verbose "*) ;; *) exit 13 ;; esac
+	case "$args" in *" --permission-mode plan "*) ;; *) exit 14 ;; esac
+	case "$args" in *" --no-session-persistence "*) ;; *) exit 15 ;; esac
+	case "$args" in *" --dangerously-skip-permissions "*) ;; *) exit 16 ;; esac
 
-IFS= read -r prompt
-[ "$prompt" = "hello prompt" ] || exit 17
+	IFS= read -r prompt
+	[ "$prompt" = "hello prompt" ] || exit 17
 
-printf '%s\n' '{"type":"system","subtype":"init","cwd":"/workspace"}'
-printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}}'
-printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" world"}}}'
-printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"Read","id":"call_1","input":{"path":"t.txt"}}}}'
-printf '%s\n' '{"type":"user","message":{"id":"msg_1","role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","output":"ok","name":"Read"}]}}'
-printf '%s\n' '{"type":"assistant","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"hello world"}]}}'
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
+	printf '%s\n' '{"type":"system","subtype":"init","cwd":"/workspace"}'
+	printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}}'
+	printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" world"}}}'
+	printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"Read","id":"call_1","input":{"path":"t.txt"}}}}'
+	# Nested tool_result in a user message — real Anthropic API shape: tool_use_id, content, is_error
+	printf '%s\n' '{"type":"user","message":{"id":"msg_1","role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"file content ok","is_error":false}]}}'
+	printf '%s\n' '{"type":"assistant","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"hello world"}]}}'
+	printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
 `
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -95,7 +96,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
 		{agent.EventText, "hello"},
 		{agent.EventText, " world"},
 		{agent.EventTool, "Claude tool use Read: {\"path\":\"t.txt\"}"},
-		{agent.EventTool, "Claude tool result Read: \"ok\""},
+		{agent.EventTool, "Claude tool result call_1: file content ok"},
 	}
 
 	if len(results) != len(expected) {
@@ -110,11 +111,89 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
 	}
 }
 
+func TestClaudeAdapterToolResultWithIsError(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "fake-claude-err-result")
+	// Real Anthropic API shape: nested tool_result inside user message with is_error=true
+	script := `#!/bin/sh
+	IFS= read -r prompt
+	[ "$prompt" = "error scenario" ] || exit 1
+
+	printf '%s\n' '{"type":"system","subtype":"init","cwd":"/workspace"}'
+	printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"Read","id":"call_err","input":{"path":"secret.txt"}}}}'
+	printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_err","content":"permission denied","is_error":true}]}}'
+	printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"access denied"}]}}'
+	printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New(config.ClaudeConfig{
+		Enabled: true,
+		Binary:  binary,
+	})
+
+	eventsChan := make(chan agent.Event, 10)
+	var errs []error
+	ctx := context.Background()
+
+	stream := a.Stream(ctx, agent.Request{Prompt: "error scenario", Workspace: t.TempDir()})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for ev := range stream.Events {
+			eventsChan <- ev
+		}
+	}()
+	for err := range stream.Err {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	wg.Wait()
+
+	if len(errs) > 0 {
+		t.Fatalf("Stream errors: %v", errs)
+	}
+
+	close(eventsChan)
+	var results []agent.Event
+	for ev := range eventsChan {
+		results = append(results, ev)
+	}
+
+	// Find the tool result event
+	var toolResultEvent *agent.Event
+	for _, ev := range results {
+		if ev.Type == agent.EventTool && strings.Contains(ev.Message, "tool result") {
+			toolResultEvent = &ev
+			break
+		}
+	}
+	if toolResultEvent == nil {
+		t.Fatal("no tool result event found")
+	}
+
+	// Must contain tool_use_id "call_err"
+	if !strings.Contains(toolResultEvent.Message, "call_err") {
+		t.Errorf("tool result missing tool_use_id 'call_err', got: %q", toolResultEvent.Message)
+	}
+	// Must contain the content
+	if !strings.Contains(toolResultEvent.Message, "permission denied") {
+		t.Errorf("tool result missing content 'permission denied', got: %q", toolResultEvent.Message)
+	}
+	// Must contain error marker "(error)"
+	if !strings.Contains(toolResultEvent.Message, "(error)") {
+		t.Errorf("tool result missing (error) marker for is_error=true, got: %q", toolResultEvent.Message)
+	}
+}
+
 func TestClaudeAdapterNonZeroExitAndResultError(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "fake-claude-err")
 	script := `#!/bin/sh
-printf '%s\n' '{"type":"result","subtype":"error","is_error":true,"result":"rate limit reached"}'
-exit 1
+	printf '%s\n' '{"type":"result","subtype":"error","is_error":true,"result":"rate limit reached"}'
+	exit 1
 `
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -137,9 +216,9 @@ exit 1
 func TestClaudeAdapterStderrNoDeadlock(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "fake-claude-stderr")
 	script := `#!/bin/sh
-# Output 1MB of stderr to verify no deadlock
-dd if=/dev/zero bs=1024 count=1000 2>&1 | tr '\000' 'x' >&2
-printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
+	# Output 1MB of stderr to verify no deadlock
+	dd if=/dev/zero bs=1024 count=1000 2>&1 | tr '\000' 'x' >&2
+	printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
 `
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -159,7 +238,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
 func TestClaudeAdapterContextCancellation(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "fake-claude-cancel")
 	script := `#!/bin/sh
-sleep 10
+	sleep 10
 `
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

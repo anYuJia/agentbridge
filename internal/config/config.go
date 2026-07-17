@@ -137,6 +137,7 @@ func Load(path string) (Config, error) {
 	if err := cfg.resolvePaths(path); err != nil {
 		return Config{}, err
 	}
+	cfg.normalizeWeights()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -158,6 +159,19 @@ func (c *Config) resolvePaths(configPath string) error {
 		}
 	}
 	return nil
+}
+
+// normalizeWeights normalizes adapter name aliases in routing weights.
+// "antigravity" is aliased to "agy" so that a weight entry for "antigravity"
+// actually applies to the "agy" adapter.
+func (c *Config) normalizeWeights() {
+	for name := range c.Routing.Weights {
+		normalized := strings.ToLower(strings.TrimSpace(name))
+		if normalized == "antigravity" {
+			c.Routing.Weights["agy"] = c.Routing.Weights[name]
+			delete(c.Routing.Weights, name)
+		}
+	}
 }
 
 func (c Config) Validate() error {

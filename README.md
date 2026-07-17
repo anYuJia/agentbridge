@@ -164,7 +164,7 @@ Example call result:
         "Research": true,
         "Shell": true,
         "Streaming": true,
-        "NativeSessions": true
+        "NativeSessions": false
       },
       "configured_weight": 90
     }
@@ -309,11 +309,10 @@ Adapters own binary discovery, command construction, native event parsing, cance
 
 ## Roadmap
 
-- Claude Code and OpenAI Codex CLI adapters
-- Capability-aware deterministic routing
-- Task profiles for code review, architecture review, and research
-- Streamable HTTP transport with authentication
+- OpenAI Codex CLI adapter
+- Additional CLI agent adapters
 - External adapter plugin protocol
+- Streamable HTTP transport with authentication
 - Prometheus metrics and OpenTelemetry tracing
 - Container and platform sandbox profiles
 - A2A protocol, remote workers, and multi-tenant policy

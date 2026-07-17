@@ -245,12 +245,15 @@ type claudeStreamEvent struct {
 	Message    *struct {
 		ID      string `json:"id"`
 		Content []struct {
-			Type   string          `json:"type"`
-			Text   string          `json:"text,omitempty"`
-			Name   string          `json:"name,omitempty"`
-			ID     string          `json:"id,omitempty"`
-			Input  json.RawMessage `json:"input,omitempty"`
-			Output json.RawMessage `json:"output,omitempty"`
+			Type      string          `json:"type"`
+			Text      string          `json:"text,omitempty"`
+			Name      string          `json:"name,omitempty"`
+			ID        string          `json:"id,omitempty"`
+			Input     json.RawMessage `json:"input,omitempty"`
+			// tool_result real fields (Anthropic API)
+			ToolUseID string          `json:"tool_use_id,omitempty"`
+			Content   json.RawMessage `json:"content,omitempty"`
+			IsError   bool            `json:"is_error,omitempty"`
 		} `json:"content"`
 	} `json:"message"`
 	Event *struct {
@@ -274,9 +277,11 @@ type claudeStreamEvent struct {
 		ID    string          `json:"id"`
 	} `json:"tool_use"`
 	ToolResult *struct {
-		Name   string          `json:"name"`
-		Output json.RawMessage `json:"output"`
-		ID     string          `json:"id"`
+		Name    string          `json:"name"`
+		Output  json.RawMessage `json:"output"`
+		ID      string          `json:"id"`
+		Content string          `json:"content"`
+		IsError bool            `json:"is_error"`
 	} `json:"tool_result"`
 }
 
@@ -374,25 +379,45 @@ func parseEvent(line []byte, lastText *string, seenToolUses map[string]bool) (pa
 		}
 	}
 
-	// 5. tool_result top-level
+	// 5. tool_result top-level (legacy format — still supported for compatibility)
 	if value.Type == "tool_result" && value.ToolResult != nil {
 		tr := value.ToolResult
-		msg := "Claude tool result " + tr.Name
-		if len(tr.Output) > 0 {
-			msg += ": " + string(tr.Output)
+		summary := "Claude tool result " + tr.ID
+		if tr.Name != "" {
+			summary += " (" + tr.Name + ")"
 		}
-		res.events = append(res.events, agent.Event{Type: agent.EventTool, Message: msg})
+		if tr.Content != "" {
+			summary += ": " + tr.Content
+		} else if len(tr.Output) > 0 {
+			summary += ": " + string(tr.Output)
+		}
+		res.events = append(res.events, agent.Event{Type: agent.EventTool, Message: summary})
 	}
 
-	// 6. user or tool_result events (nested tool_result inside user messages)
+	// 6. nested tool_result inside user messages (real Anthropic API shape)
 	if value.Type == "user" && value.Message != nil {
 		for _, block := range value.Message.Content {
 			if block.Type == "tool_result" {
-				msg := "Claude tool result " + block.Name
-				if len(block.Output) > 0 {
-					msg += ": " + string(block.Output)
+				summary := "Claude tool result " + block.ToolUseID
+				if block.IsError {
+					summary += " (error)"
 				}
-				res.events = append(res.events, agent.Event{Type: agent.EventTool, Message: msg})
+				if block.Content != nil {
+					var contentStr string
+					if err := json.Unmarshal(block.Content, &contentStr); err == nil {
+						contentStr = strings.TrimSpace(contentStr)
+						if contentStr != "" {
+							summary += ": " + contentStr
+						} else {
+							summary += ": ok"
+						}
+					} else {
+						summary += ": " + string(block.Content)
+					}
+				} else {
+					summary += ": ok"
+				}
+				res.events = append(res.events, agent.Event{Type: agent.EventTool, Message: summary})
 			}
 		}
 	}
