@@ -226,5 +226,22 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+
+	switch c.Routing.DefaultStrategy {
+	case "manual", "auto", "weighted", "":
+	default:
+		return fmt.Errorf("unsupported default routing strategy %q", c.Routing.DefaultStrategy)
+	}
+
+	for adapterName, weight := range c.Routing.Weights {
+		if weight < 0 {
+			return fmt.Errorf("routing weight for %q must not be negative: %d", adapterName, weight)
+		}
+		normalized := strings.ToLower(strings.TrimSpace(adapterName))
+		if normalized != "agy" && normalized != "antigravity" && normalized != "claude" {
+			return fmt.Errorf("unknown adapter %q in routing weights", adapterName)
+		}
+	}
+
 	return nil
 }

@@ -15,6 +15,7 @@ import (
 
 func TestClaudeAdapterStreamsEvents(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "fake-claude")
+	// Real stream-json event format from Claude Code log and documentation
 	script := `#!/bin/sh
 args=" $* "
 case "$args" in *" --print "*) ;; *) exit 10 ;; esac
@@ -22,17 +23,19 @@ case "$args" in *" --output-format stream-json "*) ;; *) exit 11 ;; esac
 case "$args" in *" --include-partial-messages "*) ;; *) exit 12 ;; esac
 case "$args" in *" --verbose "*) ;; *) exit 13 ;; esac
 case "$args" in *" --permission-mode plan "*) ;; *) exit 14 ;; esac
-case "$args" in *" --dangerously-skip-permissions "*) ;; *) exit 15 ;; esac
+case "$args" in *" --no-session-persistence "*) ;; *) exit 15 ;; esac
+case "$args" in *" --dangerously-skip-permissions "*) ;; *) exit 16 ;; esac
 
 IFS= read -r prompt
-[ "$prompt" = "hello prompt" ] || exit 16
+[ "$prompt" = "hello prompt" ] || exit 17
 
-printf '%s\n' '{"type":"init"}'
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}'
-printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"hello world"}]}}'
-printf '%s\n' '{"type":"tool_use","tool_use":{"name":"view_file","input":{"path":"t.txt"},"id":"1"}}'
-printf '%s\n' '{"type":"tool_result","tool_result":{"name":"view_file","output":"ok","id":"1"}}'
-printf '%s\n' '{"type":"result","result":{"status":"success"}}'
+printf '%s\n' '{"type":"system","subtype":"init","cwd":"/workspace"}'
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}}'
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" world"}}}'
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"Read","id":"call_1","input":{"path":"t.txt"}}}}'
+printf '%s\n' '{"type":"user","message":{"id":"msg_1","role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","output":"ok","name":"Read"}]}}'
+printf '%s\n' '{"type":"assistant","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"hello world"}]}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
 `
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -75,13 +78,14 @@ printf '%s\n' '{"type":"result","result":{"status":"success"}}'
 		results = append(results, ev)
 	}
 
-	// We expect:
+	// Expected sequence:
 	// 1. Claude CLI started
 	// 2. Claude session initialized
-	// 3. "hello" (first text chunk)
-	// 4. " world" (increment for "hello world")
-	// 5. Tool use event
-	// 6. Tool result event
+	// 3. "hello" (delta)
+	// 4. " world" (delta)
+	// 5. Tool use event (from content_block_start)
+	// 6. Tool result event (from user message content)
+	// Deduplication should ensure the final "assistant" message is deduplicated and not printed again as "hello world" since we already streamed "hello world" via deltas.
 	expected := []struct {
 		typ agent.EventType
 		msg string
@@ -90,8 +94,8 @@ printf '%s\n' '{"type":"result","result":{"status":"success"}}'
 		{agent.EventStatus, "Claude session initialized"},
 		{agent.EventText, "hello"},
 		{agent.EventText, " world"},
-		{agent.EventTool, "Claude tool use view_file: {\"path\":\"t.txt\"}"},
-		{agent.EventTool, "Claude tool result view_file: \"ok\""},
+		{agent.EventTool, "Claude tool use Read: {\"path\":\"t.txt\"}"},
+		{agent.EventTool, "Claude tool result Read: \"ok\""},
 	}
 
 	if len(results) != len(expected) {
@@ -109,7 +113,7 @@ printf '%s\n' '{"type":"result","result":{"status":"success"}}'
 func TestClaudeAdapterNonZeroExitAndResultError(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "fake-claude-err")
 	script := `#!/bin/sh
-printf '%s\n' '{"type":"result","result":{"status":"error","error":"rate limit reached"}}'
+printf '%s\n' '{"type":"result","subtype":"error","is_error":true,"result":"rate limit reached"}'
 exit 1
 `
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
@@ -135,7 +139,7 @@ func TestClaudeAdapterStderrNoDeadlock(t *testing.T) {
 	script := `#!/bin/sh
 # Output 1MB of stderr to verify no deadlock
 dd if=/dev/zero bs=1024 count=1000 2>&1 | tr '\000' 'x' >&2
-printf '%s\n' '{"type":"result","result":{"status":"success"}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
 `
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

@@ -43,7 +43,7 @@ func TestAskAgentOverMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	agents, err := agent.NewManager(2, &fakeAdapter{})
+	agents, err := agent.NewManager(2, []agent.AgentStatus{{Adapter: &fakeAdapter{}, Enabled: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestListAgentsOverMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	agents, err := agent.NewManager(2, &fakeAdapter{})
+	agents, err := agent.NewManager(2, []agent.AgentStatus{{Adapter: &fakeAdapter{}, Enabled: true}})
 	if err != nil {
 		t.Fatal(err)
 	}

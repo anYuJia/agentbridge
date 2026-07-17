@@ -61,7 +61,7 @@ func (s *stubAdapter) Stream(context.Context, agent.Request) agent.Stream {
 }
 
 func TestManagerAdapterLookup(t *testing.T) {
-	m, err := agent.NewManager(2, &stubAdapter{name: "agy"})
+	m, err := agent.NewManager(2, []agent.AgentStatus{{Adapter: &stubAdapter{name: "agy"}, Enabled: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestManagerAdapterLookup(t *testing.T) {
 
 func TestManagerBoundsConcurrency(t *testing.T) {
 	a := &concurrencyAdapter{}
-	m, err := agent.NewManager(3, a)
+	m, err := agent.NewManager(3, []agent.AgentStatus{{Adapter: a, Enabled: true}})
 	if err != nil {
 		t.Fatal(err)
 	}

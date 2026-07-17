@@ -50,8 +50,6 @@ AgentBridge separates those concerns:
 | Persistent sessions | SQLite |
 | Workspace allowlist | Yes |
 | Claude Code adapter (`claude`) | Yes (v0.2) |
-| Codex, Aider, OpenCode adapters | Planned |
-| A2A and remote workers | Planned |
 
 Antigravity 1.1.3 streams execution steps and tool state. Assistant text is returned in the final `result.response`, so clients receive live operational progress followed by the complete answer.
 

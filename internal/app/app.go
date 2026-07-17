@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/anYuJia/agentbridge/internal/adapter"
 	"github.com/anYuJia/agentbridge/internal/adapter/antigravity"
 	"github.com/anYuJia/agentbridge/internal/adapter/claude"
 	"github.com/anYuJia/agentbridge/internal/agent"
@@ -29,25 +28,42 @@ func RunServer(ctx context.Context, cfg config.Config, version string, logger *z
 	if err != nil {
 		return err
 	}
-	var adapters []adapter.Adapter
+	var statuses []agent.AgentStatus
+
+	agyAdapter := antigravity.New(cfg.Adapters.Antigravity)
 	if cfg.Adapters.Antigravity.Enabled {
-		agyAdapter := antigravity.New(cfg.Adapters.Antigravity)
 		if err := agyAdapter.HealthCheck(ctx); err != nil {
 			logger.Warn("adapter health check failed; server will still start", zap.String("adapter", agyAdapter.Name()), zap.Error(err))
 		}
-		adapters = append(adapters, agyAdapter)
 	}
+	statuses = append(statuses, agent.AgentStatus{
+		Adapter: agyAdapter,
+		Enabled: cfg.Adapters.Antigravity.Enabled,
+	})
+
+	claudeAdapter := claude.New(cfg.Adapters.Claude)
 	if cfg.Adapters.Claude.Enabled {
-		claudeAdapter := claude.New(cfg.Adapters.Claude)
 		if err := claudeAdapter.HealthCheck(ctx); err != nil {
 			logger.Warn("adapter health check failed; server will still start", zap.String("adapter", claudeAdapter.Name()), zap.Error(err))
 		}
-		adapters = append(adapters, claudeAdapter)
 	}
-	if len(adapters) == 0 {
+	statuses = append(statuses, agent.AgentStatus{
+		Adapter: claudeAdapter,
+		Enabled: cfg.Adapters.Claude.Enabled,
+	})
+
+	hasEnabled := false
+	for _, st := range statuses {
+		if st.Enabled {
+			hasEnabled = true
+			break
+		}
+	}
+	if !hasEnabled {
 		return fmt.Errorf("no adapters are enabled")
 	}
-	agents, err := agent.NewManager(cfg.Runtime.MaxConcurrent, adapters...)
+
+	agents, err := agent.NewManager(cfg.Runtime.MaxConcurrent, statuses)
 	if err != nil {
 		return err
 	}

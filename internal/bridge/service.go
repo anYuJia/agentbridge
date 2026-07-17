@@ -47,48 +47,27 @@ func NewService(agents *agent.Manager, sessions *session.Manager, workspace *wor
 
 func (s *Service) ListAgents(ctx context.Context) []AgentInfo {
 	var list []AgentInfo
-	names := []string{"agy", "claude"}
 	for _, name := range s.agents.Names() {
-		found := false
-		for _, n := range names {
-			if n == name {
-				found = true
-				break
-			}
-		}
-		if !found {
-			names = append(names, name)
-		}
-	}
-	for _, name := range names {
 		var info AgentInfo
 		info.Name = name
 		info.ConfiguredWeight = s.cfg.Routing.Weights[name]
 
-		enabled := false
-		if name == "agy" {
-			enabled = s.cfg.Adapters.Antigravity.Enabled
-		} else if name == "claude" {
-			enabled = s.cfg.Adapters.Claude.Enabled
-		} else {
-			_, err := s.agents.Adapter(name)
-			enabled = (err == nil)
+		adapter, err := s.agents.Adapter(name)
+		if err != nil {
+			continue
 		}
+		info.Capabilities = adapter.Capabilities()
+
+		enabled := s.agents.IsEnabled(name)
 		info.Enabled = enabled
 
 		if enabled {
-			adapter, err := s.agents.Adapter(name)
-			if err == nil {
-				info.Capabilities = adapter.Capabilities()
-				healthErr := adapter.HealthCheck(ctx)
-				if healthErr != nil {
-					info.Healthy = false
-					info.HealthError = healthErr.Error()
-				} else {
-					info.Healthy = true
-				}
+			healthErr := adapter.HealthCheck(ctx)
+			if healthErr != nil {
+				info.Healthy = false
+				info.HealthError = healthErr.Error()
 			} else {
-				info.Enabled = false
+				info.Healthy = true
 			}
 		}
 		list = append(list, info)

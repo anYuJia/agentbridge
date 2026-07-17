@@ -57,7 +57,7 @@ func (a *Adapter) Capabilities() agent.Capabilities {
 		Research:           true,
 		Shell:              true,
 		Streaming:          true,
-		NativeSessions:     true,
+		NativeSessions:     false, // v0.2 uses portable session history injection
 	}
 }
 
@@ -135,6 +135,7 @@ func (a *Adapter) run(ctx context.Context, request agent.Request, events chan<- 
 		"--output-format", "stream-json",
 		"--include-partial-messages",
 		"--verbose",
+		"--no-session-persistence",
 	}
 
 	if a.permissionMode != "" {
@@ -148,9 +149,6 @@ func (a *Adapter) run(ctx context.Context, request agent.Request, events chan<- 
 	}
 	if a.maxBudgetUSD > 0 {
 		args = append(args, "--max-budget-usd", strconv.FormatFloat(a.maxBudgetUSD, 'f', -1, 64))
-	}
-	if request.SessionID != "" {
-		args = append(args, "--session-id", request.SessionID)
 	}
 
 	cmd := exec.CommandContext(ctx, a.binary, args...)
@@ -240,32 +238,46 @@ type parsedClaudeEvent struct {
 }
 
 type claudeStreamEvent struct {
-	Type    string `json:"type"`
-	Subtype string `json:"subtype"`
-	Message *struct {
+	Type       string `json:"type"`
+	Subtype    string `json:"subtype"`
+	IsError    bool   `json:"is_error"`
+	Result     string `json:"result"`
+	Message    *struct {
+		ID      string `json:"id"`
 		Content []struct {
-			Type  string          `json:"type"`
-			Text  string          `json:"text"`
-			Name  string          `json:"name"`
-			Id    string          `json:"id"`
-			Input json.RawMessage `json:"input"`
+			Type   string          `json:"type"`
+			Text   string          `json:"text,omitempty"`
+			Name   string          `json:"name,omitempty"`
+			ID     string          `json:"id,omitempty"`
+			Input  json.RawMessage `json:"input,omitempty"`
+			Output json.RawMessage `json:"output,omitempty"`
 		} `json:"content"`
 	} `json:"message"`
+	Event *struct {
+		Type  string `json:"type"`
+		Index int    `json:"index"`
+		Delta *struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"delta"`
+		ContentBlock *struct {
+			Type   string          `json:"type"`
+			Name   string          `json:"name"`
+			ID     string          `json:"id"`
+			Input  json.RawMessage `json:"input"`
+			Output json.RawMessage `json:"output"`
+		} `json:"content_block"`
+	} `json:"event"`
 	ToolUse *struct {
 		Name  string          `json:"name"`
 		Input json.RawMessage `json:"input"`
-		Id    string          `json:"id"`
+		ID    string          `json:"id"`
 	} `json:"tool_use"`
 	ToolResult *struct {
 		Name   string          `json:"name"`
 		Output json.RawMessage `json:"output"`
-		Id     string          `json:"id"`
+		ID     string          `json:"id"`
 	} `json:"tool_result"`
-	Result *struct {
-		Status string `json:"status"`
-		Result string `json:"result"`
-		Error  string `json:"error"`
-	} `json:"result"`
 }
 
 func parseEvent(line []byte, lastText *string, seenToolUses map[string]bool) (parsedClaudeEvent, error) {
@@ -280,74 +292,119 @@ func parseEvent(line []byte, lastText *string, seenToolUses map[string]bool) (pa
 
 	var res parsedClaudeEvent
 
-	switch value.Type {
-	case "init":
+	// 1. system/subtype=init
+	if value.Type == "system" && value.Subtype == "init" {
 		res.events = append(res.events, agent.Event{Type: agent.EventStatus, Message: "Claude session initialized"})
-	case "assistant":
-		if value.Message != nil {
-			var fullTextBuilder strings.Builder
-			for _, contentBlock := range value.Message.Content {
-				if contentBlock.Type == "text" {
-					fullTextBuilder.WriteString(contentBlock.Text)
-				} else if contentBlock.Type == "tool_use" {
-					id := contentBlock.Id
-					if id == "" {
-						id = contentBlock.Name
+	}
+
+	// 2. stream_event with content_block_delta
+	if value.Type == "stream_event" && value.Event != nil {
+		ev := value.Event
+		if ev.Type == "content_block_delta" && ev.Delta != nil {
+			if ev.Delta.Type == "text_delta" && ev.Delta.Text != "" {
+				res.events = append(res.events, agent.Event{Type: agent.EventText, Message: ev.Delta.Text})
+				*lastText += ev.Delta.Text
+			}
+		} else if ev.Type == "content_block_start" && ev.ContentBlock != nil {
+			cb := ev.ContentBlock
+			if cb.Type == "tool_use" {
+				id := cb.ID
+				if id == "" {
+					id = cb.Name
+				}
+				if !seenToolUses[id] {
+					seenToolUses[id] = true
+					msg := "Claude tool use " + cb.Name
+					if len(cb.Input) > 0 {
+						msg += ": " + string(cb.Input)
 					}
-					if !seenToolUses[id] {
-						seenToolUses[id] = true
-						msg := fmt.Sprintf("Claude tool use %s", contentBlock.Name)
-						if len(contentBlock.Input) > 0 {
-							msg += ": " + string(contentBlock.Input)
-						}
-						res.events = append(res.events, agent.Event{Type: agent.EventTool, Message: msg})
-					}
+					res.events = append(res.events, agent.Event{Type: agent.EventTool, Message: msg})
 				}
 			}
-			fullText := fullTextBuilder.String()
-			if strings.HasPrefix(fullText, *lastText) {
-				diff := fullText[len(*lastText):]
-				if len(diff) > 0 {
-					res.events = append(res.events, agent.Event{Type: agent.EventText, Message: diff})
-				}
-			} else {
-				// Fallback if structure changes or resets
-				res.events = append(res.events, agent.Event{Type: agent.EventText, Message: fullText})
-			}
-			*lastText = fullText
 		}
-	case "tool_use":
-		if value.ToolUse != nil {
-			id := value.ToolUse.Id
-			if id == "" {
-				id = value.ToolUse.Name
+	}
+
+	// 3. assistant message (final or intermediate) with deduplication
+	if value.Type == "assistant" && value.Message != nil {
+		var fullTextBuilder strings.Builder
+		for _, block := range value.Message.Content {
+			if block.Type == "text" {
+				fullTextBuilder.WriteString(block.Text)
+			} else if block.Type == "tool_use" {
+				id := block.ID
+				if id == "" {
+					id = block.Name
+				}
+				if !seenToolUses[id] {
+					seenToolUses[id] = true
+					msg := "Claude tool use " + block.Name
+					if len(block.Input) > 0 {
+						msg += ": " + string(block.Input)
+					}
+					res.events = append(res.events, agent.Event{Type: agent.EventTool, Message: msg})
+				}
 			}
-			if !seenToolUses[id] {
-				seenToolUses[id] = true
-				msg := fmt.Sprintf("Claude tool use %s", value.ToolUse.Name)
-				if len(value.ToolUse.Input) > 0 {
-					msg += ": " + string(value.ToolUse.Input)
+		}
+		fullText := fullTextBuilder.String()
+		if strings.HasPrefix(fullText, *lastText) {
+			diff := fullText[len(*lastText):]
+			if len(diff) > 0 {
+				res.events = append(res.events, agent.Event{Type: agent.EventText, Message: diff})
+			}
+		} else {
+			res.events = append(res.events, agent.Event{Type: agent.EventText, Message: fullText})
+		}
+		*lastText = fullText
+	}
+
+	// 4. tool_use top-level
+	if value.Type == "tool_use" && value.ToolUse != nil {
+		tu := value.ToolUse
+		id := tu.ID
+		if id == "" {
+			id = tu.Name
+		}
+		if !seenToolUses[id] {
+			seenToolUses[id] = true
+			msg := "Claude tool use " + tu.Name
+			if len(tu.Input) > 0 {
+				msg += ": " + string(tu.Input)
+			}
+			res.events = append(res.events, agent.Event{Type: agent.EventTool, Message: msg})
+		}
+	}
+
+	// 5. tool_result top-level
+	if value.Type == "tool_result" && value.ToolResult != nil {
+		tr := value.ToolResult
+		msg := "Claude tool result " + tr.Name
+		if len(tr.Output) > 0 {
+			msg += ": " + string(tr.Output)
+		}
+		res.events = append(res.events, agent.Event{Type: agent.EventTool, Message: msg})
+	}
+
+	// 6. user or tool_result events (nested tool_result inside user messages)
+	if value.Type == "user" && value.Message != nil {
+		for _, block := range value.Message.Content {
+			if block.Type == "tool_result" {
+				msg := "Claude tool result " + block.Name
+				if len(block.Output) > 0 {
+					msg += ": " + string(block.Output)
 				}
 				res.events = append(res.events, agent.Event{Type: agent.EventTool, Message: msg})
 			}
 		}
-	case "tool_result":
-		if value.ToolResult != nil {
-			msg := fmt.Sprintf("Claude tool result %s", value.ToolResult.Name)
-			if len(value.ToolResult.Output) > 0 {
-				msg += ": " + string(value.ToolResult.Output)
+	}
+
+	// 7. top-level result parsing
+	if value.Type == "result" {
+		if value.IsError {
+			errMsg := value.Result
+			if errMsg == "" {
+				errMsg = "result status " + value.Subtype
 			}
-			res.events = append(res.events, agent.Event{Type: agent.EventTool, Message: msg})
-		}
-	case "result":
-		if value.Result != nil {
-			if value.Result.Status != "" && !strings.EqualFold(value.Result.Status, "success") {
-				errMsg := value.Result.Error
-				if errMsg == "" {
-					errMsg = "result status " + value.Result.Status
-				}
-				res.err = errors.New(errMsg)
-			}
+			res.err = errors.New(errMsg)
 		}
 	}
 
