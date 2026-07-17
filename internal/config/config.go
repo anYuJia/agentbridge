@@ -1,0 +1,178 @@
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Config struct {
+	Server   ServerConfig   `yaml:"server"`
+	Runtime  RuntimeConfig  `yaml:"runtime"`
+	Storage  StorageConfig  `yaml:"storage"`
+	Session  SessionConfig  `yaml:"session"`
+	Security SecurityConfig `yaml:"security"`
+	Adapters AdaptersConfig `yaml:"adapters"`
+}
+
+type ServerConfig struct {
+	Name string `yaml:"name"`
+}
+
+type RuntimeConfig struct {
+	MaxConcurrent int           `yaml:"max_concurrent"`
+	AgentTimeout  time.Duration `yaml:"agent_timeout"`
+}
+
+type StorageConfig struct {
+	Path string `yaml:"path"`
+}
+
+type SessionConfig struct {
+	HistoryMessages int `yaml:"history_messages"`
+	HistoryChars    int `yaml:"history_chars"`
+}
+
+type SecurityConfig struct {
+	WorkspaceOnly bool     `yaml:"workspace_only"`
+	AllowShell    bool     `yaml:"allow_shell"`
+	AllowedRoots  []string `yaml:"allowed_roots"`
+}
+
+type AdaptersConfig struct {
+	Antigravity AntigravityConfig `yaml:"antigravity"`
+}
+
+type AntigravityConfig struct {
+	Enabled                    bool              `yaml:"enabled"`
+	Binary                     string            `yaml:"binary"`
+	Model                      string            `yaml:"model"`
+	Agent                      string            `yaml:"agent"`
+	Mode                       string            `yaml:"mode"`
+	Sandbox                    bool              `yaml:"sandbox"`
+	DangerouslySkipPermissions bool              `yaml:"dangerously_skip_permissions"`
+	PrintTimeout               time.Duration     `yaml:"print_timeout"`
+	Environment                map[string]string `yaml:"environment"`
+}
+
+func Default() Config {
+	return Config{
+		Server:  ServerConfig{Name: "agentbridge"},
+		Runtime: RuntimeConfig{MaxConcurrent: 16, AgentTimeout: 10 * time.Minute},
+		Storage: StorageConfig{Path: ".agentbridge/agentbridge.db"},
+		Session: SessionConfig{HistoryMessages: 20, HistoryChars: 32 * 1024},
+		Security: SecurityConfig{
+			WorkspaceOnly: true,
+			AllowShell:    false,
+			AllowedRoots:  []string{"."},
+		},
+		Adapters: AdaptersConfig{Antigravity: AntigravityConfig{
+			Enabled:      true,
+			Binary:       "agy",
+			Mode:         "plan",
+			Sandbox:      true,
+			PrintTimeout: 5 * time.Minute,
+			Environment:  map[string]string{},
+		}},
+	}
+}
+
+// Load reads a strict YAML config. An empty path returns secure defaults.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	if path == "" {
+		return cfg, cfg.Validate()
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read config: %w", err)
+	}
+	data = []byte(os.ExpandEnv(string(data)))
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&cfg); err != nil {
+		return Config{}, fmt.Errorf("decode config: %w", err)
+	}
+	if err := cfg.resolvePaths(path); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func (c *Config) resolvePaths(configPath string) error {
+	absConfig, err := filepath.Abs(configPath)
+	if err != nil {
+		return fmt.Errorf("resolve config path: %w", err)
+	}
+	base := filepath.Dir(absConfig)
+	if !filepath.IsAbs(c.Storage.Path) {
+		c.Storage.Path = filepath.Join(base, c.Storage.Path)
+	}
+	for i, root := range c.Security.AllowedRoots {
+		if !filepath.IsAbs(root) {
+			c.Security.AllowedRoots[i] = filepath.Join(base, root)
+		}
+	}
+	return nil
+}
+
+func (c Config) Validate() error {
+	if c.Server.Name == "" {
+		return errors.New("server.name must not be empty")
+	}
+	if c.Runtime.MaxConcurrent < 1 {
+		return errors.New("runtime.max_concurrent must be positive")
+	}
+	if c.Runtime.AgentTimeout <= 0 {
+		return errors.New("runtime.agent_timeout must be positive")
+	}
+	if c.Storage.Path == "" {
+		return errors.New("storage.path must not be empty")
+	}
+	if c.Session.HistoryMessages < 0 || c.Session.HistoryChars < 0 {
+		return errors.New("session history limits must not be negative")
+	}
+	if c.Security.WorkspaceOnly && len(c.Security.AllowedRoots) == 0 {
+		return errors.New("security.allowed_roots is required when workspace_only is true")
+	}
+	for _, root := range c.Security.AllowedRoots {
+		if strings.TrimSpace(root) == "" {
+			return errors.New("security.allowed_roots must not contain an empty path")
+		}
+	}
+	if c.Adapters.Antigravity.Enabled {
+		if c.Adapters.Antigravity.Binary == "" {
+			return errors.New("adapters.antigravity.binary must not be empty")
+		}
+		switch c.Adapters.Antigravity.Mode {
+		case "plan", "accept-edits":
+		default:
+			return fmt.Errorf("unsupported Antigravity mode %q", c.Adapters.Antigravity.Mode)
+		}
+		if !c.Security.AllowShell && c.Adapters.Antigravity.Mode != "plan" {
+			return errors.New("Antigravity mode must be plan when security.allow_shell is false")
+		}
+		if c.Adapters.Antigravity.DangerouslySkipPermissions {
+			if !c.Security.AllowShell {
+				return errors.New("dangerously_skip_permissions requires security.allow_shell to be true")
+			}
+			if !c.Adapters.Antigravity.Sandbox {
+				return errors.New("dangerously_skip_permissions requires the Antigravity sandbox")
+			}
+		}
+		if c.Adapters.Antigravity.PrintTimeout <= 0 {
+			return errors.New("adapters.antigravity.print_timeout must be positive")
+		}
+	}
+	return nil
+}

@@ -1,0 +1,26 @@
+server:
+  name: agentbridge
+runtime:
+  max_concurrent: 16
+  agent_timeout: 10m
+storage:
+  path: /data/agentbridge.db
+session:
+  history_messages: 20
+  history_chars: 32768
+security:
+  workspace_only: true
+  allow_shell: false
+  allowed_roots:
+    - /workspace
+adapters:
+  antigravity:
+    enabled: true
+    binary: agy
+    model: ""
+    agent: ""
+    mode: plan
+    sandbox: true
+    dangerously_skip_permissions: false
+    print_timeout: 5m
+    environment: {}

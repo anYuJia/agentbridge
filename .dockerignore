@@ -1,0 +1,6 @@
+.git
+.agentbridge
+bin
+*.db
+*.db-shm
+*.db-wal

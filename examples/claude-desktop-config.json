@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "agentbridge": {
+      "command": "/absolute/path/to/agentbridge",
+      "args": [
+        "server",
+        "--config",
+        "/absolute/path/to/agentbridge.yaml"
+      ],
+      "env": {
+        "AGENTBRIDGE_DATA_DIR": "/absolute/path/to/data",
+        "AGENTBRIDGE_WORKSPACE_ROOT": "/absolute/path/to/projects"
+      }
+    }
+  }
+}
