@@ -51,6 +51,10 @@ AgentBridge separates those concerns:
 | Workspace allowlist | Yes |
 | Claude Code adapter (`claude`) | Yes (v0.2) |
 | OpenAI Codex CLI adapter (`codex`) | Yes (v0.3, JSONL streaming) |
+| Optional ops HTTP server (`/healthz`, `/readyz`, `/metrics`) | Yes (v0.4, disabled by default) |
+| Prometheus metrics instrumentation | Yes (v0.4) |
+| Graceful drain on SIGINT/SIGTERM | Yes (v0.4) |
+| SIGHUP config reload (low-risk fields) | Yes (v0.4 routing reload skeleton) |
 
 Antigravity 1.1.3 streams execution steps and tool state. Assistant text is returned in the final `result.response`, so clients receive live operational progress followed by the complete answer.
 
@@ -246,9 +250,62 @@ routing:
     agy: 100
     claude: 90
     codex: 80
+
+operations:
+  # Optional HTTP ops server. Disabled by default; does not affect MCP stdio.
+  enabled: false
+  listen: "127.0.0.1:9090"
+  health_path: "/healthz"
+  readiness_path: "/readyz"
+  metrics_path: "/metrics"
 ```
 
 Environment variables are expanded at startup. Unknown YAML fields are rejected to prevent misspelled security settings from silently falling back to defaults.
+
+## Operations
+
+AgentBridge can expose a small same-process HTTP operations surface for long-running local or server deployments. **It is disabled by default** and has no effect on the MCP stdio transport when left off.
+
+Enable it in configuration:
+
+```yaml
+operations:
+  enabled: true
+  listen: "127.0.0.1:9090"
+  health_path: "/healthz"
+  readiness_path: "/readyz"
+  metrics_path: "/metrics"
+```
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /healthz` | Liveness. Returns `200` with body `ok` while the process is up. |
+| `GET /readyz` | Readiness. Checks storage ping and enabled adapters. Returns `200` when ready, `503` with JSON diagnostics when not. Disabled adapters do not fail readiness. |
+| `GET /metrics` | Prometheus exposition of request counters, durations, stream events, adapter health, sessions, and active requests. |
+
+Example readiness response:
+
+```json
+{
+  "status": "ready",
+  "storage": "ok",
+  "adapters": [
+    {"name": "agy", "enabled": true, "healthy": true},
+    {"name": "claude", "enabled": false, "healthy": false}
+  ]
+}
+```
+
+Metrics labels are limited to low-cardinality dimensions (`agent`, `task_type`, `status`, `event_type`). Prompt text, workspace paths, and session IDs are never used as labels.
+
+### Signals
+
+| Signal | Behavior |
+| --- | --- |
+| `SIGINT` / `SIGTERM` | Stop accepting new agent work, drain in-flight tasks up to `runtime.agent_timeout`, shut down the ops HTTP server gracefully. |
+| `SIGHUP` | Reload configuration from the path passed via `--config`. Applies only routing weights and default strategy. Operations settings, adapter binaries, permissions, storage path, session settings, and runtime settings are **not** hot-reloaded; changes are logged as warnings and require restart. |
+
+Send `SIGHUP` only when the process was started with an explicit `--config` path.
 
 ## Permission Model
 
@@ -351,15 +408,14 @@ Adapters own binary discovery, command construction, native event parsing, cance
 
 ## Roadmap
 
-- OpenAI additional CLI agent adapters (e.g. Google Gemini CLI, Cursor)
-- External adapter plugin protocol
+- Additional CLI agent adapters (e.g. Google Gemini CLI, Cursor)
 - External adapter plugin protocol
 - Streamable HTTP transport with authentication
-- Prometheus metrics and OpenTelemetry tracing
+- OpenTelemetry tracing and full ops dashboard
 - Container and platform sandbox profiles
 - A2A protocol, remote workers, and multi-tenant policy
 
-See [`docs/roadmap.md`](docs/roadmap.md) for delivery phases.
+v0.4 delivers the operations foundation (optional HTTP health/metrics, graceful drain, SIGHUP routing reload skeleton). See [`docs/roadmap.md`](docs/roadmap.md) for delivery phases.
 
 ## Development
 

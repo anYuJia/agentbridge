@@ -86,3 +86,26 @@ func TestStoreSupportsConcurrentSessions(t *testing.T) {
 		t.Errorf("concurrent store operation: %v", err)
 	}
 }
+
+func TestStoreCountsSessions(t *testing.T) {
+	ctx := context.Background()
+	store, err := bridgesqlite.Open(ctx, filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC()
+	for _, id := range []string{"one", "two"} {
+		if err := store.Create(ctx, session.Session{ID: id, Agent: "agy", Workspace: "/tmp", CreatedAt: now, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count, err := store.CountSessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("session count = %d, want 2", count)
+	}
+}

@@ -13,13 +13,14 @@ import (
 )
 
 type Config struct {
-	Server   ServerConfig   `yaml:"server"`
-	Runtime  RuntimeConfig  `yaml:"runtime"`
-	Storage  StorageConfig  `yaml:"storage"`
-	Session  SessionConfig  `yaml:"session"`
-	Security SecurityConfig `yaml:"security"`
-	Adapters AdaptersConfig `yaml:"adapters"`
-	Routing  RoutingConfig  `yaml:"routing"`
+	Server     ServerConfig     `yaml:"server"`
+	Runtime    RuntimeConfig    `yaml:"runtime"`
+	Storage    StorageConfig    `yaml:"storage"`
+	Session    SessionConfig    `yaml:"session"`
+	Security   SecurityConfig   `yaml:"security"`
+	Adapters   AdaptersConfig   `yaml:"adapters"`
+	Routing    RoutingConfig    `yaml:"routing"`
+	Operations OperationsConfig `yaml:"operations"`
 }
 
 type ServerConfig struct {
@@ -135,6 +136,7 @@ func Default() Config {
 				"codex":  80,
 			},
 		},
+		Operations: DefaultOperations(),
 	}
 }
 
@@ -311,6 +313,10 @@ func (c Config) Validate() error {
 		if normalized != "agy" && normalized != "antigravity" && normalized != "claude" && normalized != "codex" {
 			return fmt.Errorf("unknown adapter %q in routing weights", adapterName)
 		}
+	}
+
+	if err := c.Operations.Validate(); err != nil {
+		return err
 	}
 
 	return nil

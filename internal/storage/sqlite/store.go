@@ -162,3 +162,20 @@ func (s *Store) AppendExchange(ctx context.Context, id, user, assistant string) 
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// Ping verifies the database connection is usable. Used by operations readiness.
+func (s *Store) Ping(ctx context.Context) error {
+	if err := s.db.PingContext(ctx); err != nil {
+		return fmt.Errorf("sqlite ping: %w", err)
+	}
+	return nil
+}
+
+// CountSessions returns the number of portable AgentBridge sessions.
+func (s *Store) CountSessions(ctx context.Context) (int64, error) {
+	var count int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count sessions: %w", err)
+	}
+	return count, nil
+}

@@ -11,15 +11,14 @@
 
 Exit criteria: a client can start `agentbridge server`, call Antigravity in an allowed workspace, receive incremental execution progress, and continue with the returned session ID.
 
-## v0.2: multi-agent routing
+## v0.2: multi-agent foundation
 
-- Claude Code and Codex CLI adapters;
+- Claude Code adapter;
 - explicit adapter capability metadata;
 - manual, weighted, and rule-based routing;
 - per-adapter concurrency and health state;
-- tools `run_agent`, `code_review`, `architecture_review`, and `research` implemented as typed task profiles over the same bridge service;
-- session summarization and token budgets;
-- MCP Streamable HTTP with authentication for controlled deployments.
+- list_agents built from adapter registry metadata;
+- portable AgentBridge session preservation.
 
 Routing should begin with deterministic policy and observability. Model-based routing belongs behind the same interface only after task labels and outcome metrics exist.
 
@@ -32,13 +31,22 @@ Routing should begin with deterministic policy and observability. Model-based ro
 - adapter registry layer (Descriptor / BuiltinFactory) for clean registration boundary;
 - list_agents and routing dynamically enumerate all registered adapters without hardcoded names.
 
-## v0.4: plugin and operations layer
+## v0.4: operations foundation
 
-- External adapter plugin protocol, preferably subprocess RPC rather than Go `plugin` for portability;
-- web dashboard for sessions, health, queues, and policy;
-- Prometheus metrics and OpenTelemetry traces;
-- sandbox profiles using containers or platform isolation;
-- configuration reload and graceful draining.
+- Optional HTTP operations server (health / readiness / Prometheus metrics);
+- graceful shutdown with bridge draining;
+- SIGHUP routing reload for low-risk fields;
+- Prometheus metrics with bounded labels;
+- storage readiness check in readiness probe;
+- disabled by default; does not affect MCP stdio server.
+
+## v0.5: plugin and deployment layer
+
+- External adapter plugin protocol (subprocess RPC for portability)
+- Web dashboard for sessions, health, queues, and policy
+- OpenTelemetry traces
+- Sandbox profiles using containers or platform isolation
+- Full configuration reload
 
 ## v1.0: distributed enterprise runtime
 
