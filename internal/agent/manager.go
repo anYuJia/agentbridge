@@ -60,7 +60,6 @@ func (m *Manager) IsEnabled(name string) bool {
 	return m.enabled[strings.ToLower(strings.TrimSpace(name))]
 }
 
-
 func (m *Manager) Adapter(name string) (Adapter, error) {
 	a, ok := m.adapters[strings.ToLower(strings.TrimSpace(name))]
 	if !ok {

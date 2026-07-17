@@ -23,9 +23,18 @@ Exit criteria: a client can start `agentbridge server`, call Antigravity in an a
 
 Routing should begin with deterministic policy and observability. Model-based routing belongs behind the same interface only after task labels and outcome metrics exist.
 
-## v0.3: plugin and operations layer
+## v0.3: Codex CLI adapter + adapter registry boundary
 
-- versioned external adapter plugin protocol, preferably subprocess RPC rather than Go `plugin` for portability;
+- OpenAI Codex CLI adapter (`codex`) with stdout line streaming;
+- `codex exec` non-interactive execution mode;
+- sandbox, approval_policy, and full_auto configuration flags;
+- secure defaults: codex disabled by default, full_auto and permissive policies gated behind `security.allow_shell`;
+- adapter registry layer (Descriptor / BuiltinFactory) for clean registration boundary;
+- list_agents and routing dynamically enumerate all registered adapters without hardcoded names.
+
+## v0.4: plugin and operations layer
+
+- External adapter plugin protocol, preferably subprocess RPC rather than Go `plugin` for portability;
 - web dashboard for sessions, health, queues, and policy;
 - Prometheus metrics and OpenTelemetry traces;
 - sandbox profiles using containers or platform isolation;

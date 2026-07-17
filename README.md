@@ -21,7 +21,7 @@ Kubernetes provides a runtime for containers. Nginx routes network traffic. Agen
                     /     |      \
              sessions  policies  adapters
                           |
-                 Antigravity CLI (agy)
+ 		Antigravity CLI (agy) / Claude Code / Codex CLI
 ```
 
 ## Why AgentBridge
@@ -50,8 +50,11 @@ AgentBridge separates those concerns:
 | Persistent sessions | SQLite |
 | Workspace allowlist | Yes |
 | Claude Code adapter (`claude`) | Yes (v0.2) |
+| OpenAI Codex CLI adapter (`codex`) | Yes (v0.3, conservative stdout streaming) |
 
 Antigravity 1.1.3 streams execution steps and tool state. Assistant text is returned in the final `result.response`, so clients receive live operational progress followed by the complete answer.
+
+The Codex CLI adapter runs `codex exec <prompt>` in non-interactive mode and streams stdout line-by-line as plain text events. Structured JSON streaming is not available from Codex CLI in its current version, so progress granularity is per-line rather than per-step.
 
 ## Quick Start
 
@@ -124,7 +127,7 @@ AgentBridge exposes `ask_agent` to interact with CLI agents:
 }
 ```
 
-- **`agent`**: Explicit target agent name (e.g. `agy`, `claude`). Defaults to `agy` if omitted and `strategy` is `manual` or not set.
+- **`agent`**: Explicit target agent name (e.g. `agy`, `claude`, `codex`). Defaults to `agy` if omitted and `strategy` is `manual` or not set.
 - **`strategy`**: Routing strategy.
   - `manual`: Direct routing to the specified `agent`.
   - `auto` (default): Deterministically selects the best healthy agent according to `task_type` capabilities and configured weights.
@@ -167,6 +170,20 @@ Example call result:
         "NativeSessions": false
       },
       "configured_weight": 90
+    },
+    {
+      "name": "codex",
+      "enabled": false,
+      "healthy": false,
+      "capabilities": {
+        "CodeReview": true,
+        "ArchitectureReview": true,
+        "Research": true,
+        "Shell": false,
+        "Streaming": true,
+        "NativeSessions": false
+      },
+      "configured_weight": 80
     }
   ]
 }
@@ -214,12 +231,21 @@ adapters:
     dangerously_skip_permissions: false
     max_budget_usd: 0
     environment: {}
+  codex:
+    enabled: false
+    binary: codex
+    model: ""
+    sandbox: true
+    approval_policy: ""
+    full_auto: false
+    environment: {}
 
 routing:
   default_strategy: auto
   weights:
     agy: 100
     claude: 90
+    codex: 80
 ```
 
 Environment variables are expanded at startup. Unknown YAML fields are rejected to prevent misspelled security settings from silently falling back to defaults.

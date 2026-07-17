@@ -238,18 +238,18 @@ type parsedClaudeEvent struct {
 }
 
 type claudeStreamEvent struct {
-	Type       string `json:"type"`
-	Subtype    string `json:"subtype"`
-	IsError    bool   `json:"is_error"`
-	Result     string `json:"result"`
-	Message    *struct {
+	Type    string `json:"type"`
+	Subtype string `json:"subtype"`
+	IsError bool   `json:"is_error"`
+	Result  string `json:"result"`
+	Message *struct {
 		ID      string `json:"id"`
 		Content []struct {
-			Type      string          `json:"type"`
-			Text      string          `json:"text,omitempty"`
-			Name      string          `json:"name,omitempty"`
-			ID        string          `json:"id,omitempty"`
-			Input     json.RawMessage `json:"input,omitempty"`
+			Type  string          `json:"type"`
+			Text  string          `json:"text,omitempty"`
+			Name  string          `json:"name,omitempty"`
+			ID    string          `json:"id,omitempty"`
+			Input json.RawMessage `json:"input,omitempty"`
 			// tool_result real fields (Anthropic API)
 			ToolUseID string          `json:"tool_use_id,omitempty"`
 			Content   json.RawMessage `json:"content,omitempty"`

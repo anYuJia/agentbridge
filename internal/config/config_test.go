@@ -107,3 +107,110 @@ func TestConfigRejectsUnknownAdapterInWeights(t *testing.T) {
 		t.Fatal("expected validation error for unknown adapter in weights")
 	}
 }
+
+func TestConfigCodexDefaultDisabled(t *testing.T) {
+	cfg := config.Default()
+	if cfg.Adapters.Codex.Enabled {
+		t.Error("codex adapter should be disabled by default")
+	}
+	if cfg.Adapters.Codex.Binary != "codex" {
+		t.Errorf("expected default binary 'codex', got %q", cfg.Adapters.Codex.Binary)
+	}
+	if !cfg.Adapters.Codex.Sandbox {
+		t.Error("codex sandbox should default to true")
+	}
+}
+
+func TestConfigCodexRequiresBinaryWhenEnabled(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.Binary = ""
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "binary must not be empty") {
+		t.Fatalf("expected empty binary error, got: %v", err)
+	}
+}
+
+func TestConfigCodexFullAutoRequiresAllowShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.FullAuto = true
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "full_auto") {
+		t.Fatalf("expected full_auto requires allow_shell, got: %v", err)
+	}
+}
+
+func TestConfigCodexPermissivePolicyRequiresAllowShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.ApprovalPolicy = "auto"
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "approval_policy") {
+		t.Fatalf("expected approval_policy requires allow_shell, got: %v", err)
+	}
+}
+
+func TestConfigCodexSandboxTrueWhenShellDisabled(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.Sandbox = false
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "sandbox") {
+		t.Fatalf("expected sandbox must be true error, got: %v", err)
+	}
+}
+
+func TestConfigWeightsSupportsCodex(t *testing.T) {
+	cfg := config.Default()
+	cfg.Routing.Weights["codex"] = 50
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("codex in routing weights should be valid: %v", err)
+	}
+}
+
+func TestConfigCodexPlanPolicyAllowedWithoutShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.ApprovalPolicy = "plan"
+	cfg.Adapters.Codex.FullAuto = false
+	cfg.Adapters.Codex.Sandbox = true
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("plan approval_policy should be allowed without shell: %v", err)
+	}
+}
+
+func TestConfigCodexInvalidApprovalPolicy(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.ApprovalPolicy = "invalid_policy"
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "unsupported Codex approval_policy") {
+		t.Fatalf("expected unsupported approval_policy error, got: %v", err)
+	}
+}
+
+func TestConfigCodexFullAutoValidWithShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Security.AllowShell = true
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.FullAuto = true
+	cfg.Adapters.Codex.Sandbox = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("full_auto with allow_shell should be valid: %v", err)
+	}
+}
+
+// contains is a helper to avoid importing strings in test helpers
+func contains(s, substr string) bool {
+	return len(s) >= len(substr) && containsInternal(s, substr)
+}
+
+// containsInternal is a simple true O(n*m) contains
+func containsInternal(s, substr string) bool {
+	for i := 0; i <= len(s)-len(substr); i++ {
+		if s[i:i+len(substr)] == substr {
+			return true
+		}
+	}
+	return false
+}

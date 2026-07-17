@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/anYuJia/agentbridge/internal/adapter"
 	"github.com/anYuJia/agentbridge/internal/adapter/antigravity"
 	"github.com/anYuJia/agentbridge/internal/adapter/claude"
+	"github.com/anYuJia/agentbridge/internal/adapter/codex"
 	"github.com/anYuJia/agentbridge/internal/agent"
 	"github.com/anYuJia/agentbridge/internal/bridge"
 	"github.com/anYuJia/agentbridge/internal/config"
@@ -16,6 +18,47 @@ import (
 	"github.com/anYuJia/agentbridge/internal/workspace"
 	"go.uber.org/zap"
 )
+
+// builtinFactories returns the set of built-in adapter constructors.
+// Adding a new built-in adapter means appending one factory here;
+// app.go does not otherwise hardcode adapter names.
+func builtinFactories() []adapter.BuiltinFactory {
+	return []adapter.BuiltinFactory{
+		// Antigravity CLI (agy)
+		func(cfg config.Config) (adapter.Descriptor, error) {
+			a := antigravity.New(cfg.Adapters.Antigravity)
+			return adapter.Descriptor{
+				Name:         a.Name(),
+				Enabled:      cfg.Adapters.Antigravity.Enabled,
+				Weight:       cfg.Routing.Weights[a.Name()],
+				Capabilities: a.Capabilities(),
+				Adapter:      a,
+			}, nil
+		},
+		// Claude Code CLI
+		func(cfg config.Config) (adapter.Descriptor, error) {
+			a := claude.New(cfg.Adapters.Claude)
+			return adapter.Descriptor{
+				Name:         a.Name(),
+				Enabled:      cfg.Adapters.Claude.Enabled,
+				Weight:       cfg.Routing.Weights[a.Name()],
+				Capabilities: a.Capabilities(),
+				Adapter:      a,
+			}, nil
+		},
+		// OpenAI Codex CLI
+		func(cfg config.Config) (adapter.Descriptor, error) {
+			a := codex.New(cfg.Adapters.Codex)
+			return adapter.Descriptor{
+				Name:         a.Name(),
+				Enabled:      cfg.Adapters.Codex.Enabled,
+				Weight:       cfg.Routing.Weights[a.Name()],
+				Capabilities: a.Capabilities(),
+				Adapter:      a,
+			}, nil
+		},
+	}
+}
 
 func RunServer(ctx context.Context, cfg config.Config, version string, logger *zap.Logger) error {
 	store, err := bridgesqlite.Open(ctx, cfg.Storage.Path)
@@ -28,42 +71,17 @@ func RunServer(ctx context.Context, cfg config.Config, version string, logger *z
 	if err != nil {
 		return err
 	}
-	var statuses []agent.AgentStatus
 
-	agyAdapter := antigravity.New(cfg.Adapters.Antigravity)
-	if cfg.Adapters.Antigravity.Enabled {
-		if err := agyAdapter.HealthCheck(ctx); err != nil {
-			logger.Warn("adapter health check failed; server will still start", zap.String("adapter", agyAdapter.Name()), zap.Error(err))
-		}
+	// Build the adapter registry from built-in factories.
+	reg := adapter.NewRegistry()
+	if err := reg.RegisterBuiltins(cfg, builtinFactories(), logger); err != nil {
+		return fmt.Errorf("register adapters: %w", err)
 	}
-	statuses = append(statuses, agent.AgentStatus{
-		Adapter: agyAdapter,
-		Enabled: cfg.Adapters.Antigravity.Enabled,
-	})
-
-	claudeAdapter := claude.New(cfg.Adapters.Claude)
-	if cfg.Adapters.Claude.Enabled {
-		if err := claudeAdapter.HealthCheck(ctx); err != nil {
-			logger.Warn("adapter health check failed; server will still start", zap.String("adapter", claudeAdapter.Name()), zap.Error(err))
-		}
-	}
-	statuses = append(statuses, agent.AgentStatus{
-		Adapter: claudeAdapter,
-		Enabled: cfg.Adapters.Claude.Enabled,
-	})
-
-	hasEnabled := false
-	for _, st := range statuses {
-		if st.Enabled {
-			hasEnabled = true
-			break
-		}
-	}
-	if !hasEnabled {
+	if !reg.HasEnabled() {
 		return fmt.Errorf("no adapters are enabled")
 	}
 
-	agents, err := agent.NewManager(cfg.Runtime.MaxConcurrent, statuses)
+	agents, err := agent.NewManager(cfg.Runtime.MaxConcurrent, reg.Statuses())
 	if err != nil {
 		return err
 	}

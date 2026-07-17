@@ -49,6 +49,7 @@ type SecurityConfig struct {
 type AdaptersConfig struct {
 	Antigravity AntigravityConfig `yaml:"antigravity"`
 	Claude      ClaudeConfig      `yaml:"claude"`
+	Codex       CodexConfig       `yaml:"codex"`
 }
 
 type AntigravityConfig struct {
@@ -71,6 +72,16 @@ type ClaudeConfig struct {
 	DangerouslySkipPermissions bool              `yaml:"dangerously_skip_permissions"`
 	MaxBudgetUSD               float64           `yaml:"max_budget_usd"`
 	Environment                map[string]string `yaml:"environment"`
+}
+
+type CodexConfig struct {
+	Enabled        bool              `yaml:"enabled"`
+	Binary         string            `yaml:"binary"`
+	Model          string            `yaml:"model"`
+	Sandbox        bool              `yaml:"sandbox"`
+	ApprovalPolicy string            `yaml:"approval_policy"`
+	FullAuto       bool              `yaml:"full_auto"`
+	Environment    map[string]string `yaml:"environment"`
 }
 
 type RoutingConfig struct {
@@ -106,12 +117,22 @@ func Default() Config {
 				MaxBudgetUSD:               0,
 				Environment:                map[string]string{},
 			},
+			Codex: CodexConfig{
+				Enabled:        false,
+				Binary:         "codex",
+				Model:          "",
+				Sandbox:        true,
+				ApprovalPolicy: "",
+				FullAuto:       false,
+				Environment:    map[string]string{},
+			},
 		},
 		Routing: RoutingConfig{
 			DefaultStrategy: "auto",
 			Weights: map[string]int{
 				"agy":    100,
 				"claude": 90,
+				"codex":  80,
 			},
 		},
 	}
@@ -240,6 +261,31 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if c.Adapters.Codex.Enabled {
+		if c.Adapters.Codex.Binary == "" {
+			return errors.New("adapters.codex.binary must not be empty")
+		}
+		// full_auto is the dangerous permission mode — requires allow_shell
+		if c.Adapters.Codex.FullAuto && !c.Security.AllowShell {
+			return errors.New("Codex full_auto requires security.allow_shell to be true")
+		}
+		// Permissive approval policies require allow_shell
+		if c.Adapters.Codex.ApprovalPolicy != "" {
+			allowedPolicies := map[string]bool{
+				"plan": true, "auto": true, "acceptEdits": true, "bypassPermissions": true,
+			}
+			if !allowedPolicies[c.Adapters.Codex.ApprovalPolicy] {
+				return fmt.Errorf("unsupported Codex approval_policy %q", c.Adapters.Codex.ApprovalPolicy)
+			}
+			if !c.Security.AllowShell && isPermissiveCodexPolicy(c.Adapters.Codex.ApprovalPolicy) {
+				return errors.New("Codex approval_policy requires security.allow_shell to be true for non-plan policies")
+			}
+		}
+		// When allow_shell is false, sandbox must be true (safe default).
+		if !c.Security.AllowShell && !c.Adapters.Codex.Sandbox {
+			return errors.New("Codex sandbox must be true when security.allow_shell is false")
+		}
+	}
 
 	switch c.Routing.DefaultStrategy {
 	case "manual", "auto", "weighted", "":
@@ -252,10 +298,16 @@ func (c Config) Validate() error {
 			return fmt.Errorf("routing weight for %q must not be negative: %d", adapterName, weight)
 		}
 		normalized := strings.ToLower(strings.TrimSpace(adapterName))
-		if normalized != "agy" && normalized != "antigravity" && normalized != "claude" {
+		if normalized != "agy" && normalized != "antigravity" && normalized != "claude" && normalized != "codex" {
 			return fmt.Errorf("unknown adapter %q in routing weights", adapterName)
 		}
 	}
 
 	return nil
+}
+
+// isPermissiveCodexPolicy returns true for policies that allow code
+// modification or command execution without explicit approval.
+func isPermissiveCodexPolicy(policy string) bool {
+	return policy == "auto" || policy == "acceptEdits" || policy == "bypassPermissions"
 }

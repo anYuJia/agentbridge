@@ -29,3 +29,19 @@ adapters:
     dangerously_skip_permissions: false
     print_timeout: 5m
     environment: {}
+  codex:
+    # OpenAI Codex CLI adapter (v0.3). Disabled by default.
+    enabled: false
+    binary: codex
+    model: ""
+    sandbox: true
+    approval_policy: ""
+    full_auto: false
+    environment: {}
+
+routing:
+  default_strategy: auto
+  weights:
+    agy: 100
+    claude: 90
+    codex: 80
