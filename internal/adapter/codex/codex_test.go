@@ -37,8 +37,12 @@ func TestCodexAdapterStreamsJSONLEvents(t *testing.T) {
 	esac
 	# First positional should be "exec"
 	case "$1" in exec) ;; *) exit 12 ;; esac
-	# Last positional should be the prompt
-	case "${@: -1}" in "hello") ;; *) exit 13 ;; esac
+	# Last positional should be the prompt (POSIX-compatible last-arg)
+	last=""
+	for arg do
+	  last=$arg
+	done
+	case "$last" in "hello") ;; *) exit 13 ;; esac
 	printf '{"type":"status","message":"thinking"}\n'
 	printf '{"type":"tool","tool":{"name":"Read","status":"running"}}\n'
 	printf '{"type":"assistant","text":"Hello from Codex"}\n'
@@ -127,7 +131,12 @@ func TestCodexAdapterExecuteReturnsContent(t *testing.T) {
 
 func TestCodexAdapterReadsPrompt(t *testing.T) {
 	binary := fakeCodex(t, "fake-codex-prompt", `#!/bin/sh
-	case "${@: -1}" in "my special prompt text") ;; *) exit 10 ;; esac
+	# Last positional should be the prompt (POSIX-compatible last-arg)
+	last=""
+	for arg do
+	  last=$arg
+	done
+	case "$last" in "my special prompt text") ;; *) exit 10 ;; esac
 	printf '{"type":"assistant","text":"ok"}\n'
 `)
 	a := New(config.CodexConfig{Binary: binary})
