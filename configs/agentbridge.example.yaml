@@ -34,7 +34,7 @@ adapters:
     enabled: false
     binary: codex
     model: ""
-    sandbox: true
+    sandbox_mode: read-only
     approval_policy: ""
     full_auto: false
     environment: {}

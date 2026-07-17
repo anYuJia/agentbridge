@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,21 +24,22 @@ const (
 )
 
 // Adapter for the OpenAI Codex CLI (codex).
-// Codex CLI is a native coding agent that runs locally. In headless/CI mode,
-// it uses "codex exec" to accept a prompt and produce output on stdout.
 //
-// Streaming: Codex CLI does not emit structured JSON stream events in its
-// current version. The adapter reads stdout line-by-line and emits each line
-// as EventText. Stderr is captured into a capped buffer and included in error
-// diagnostics on non-zero exit.
+// Headless mode uses:
 //
-// NativeSessions: Codex CLI does not expose a portable session API that
-// AgentBridge can reuse. All session management is handled by AgentBridge's
-// own SQLite-backed portable session layer.
+//	codex exec --json [--sandbox <mode>] [--ask-for-approval <policy>] [--model <m>] [--full-auto] <prompt>
+//
+// Streaming: Codex CLI emits newline-delimited JSON events when --json is set.
+// The adapter maps known event types to AgentBridge stream events and safely
+// ignores unknown event types. If a line is not valid JSON, a protocol error
+// is returned (not silently swallowed).
+//
+// NativeSessions: false — Codex CLI session reuse is not integrated; AgentBridge
+// portable SQLite sessions continue to provide multi-turn context.
 type Adapter struct {
 	binary         string
 	model          string
-	sandbox        bool
+	sandboxMode    string
 	approvalPolicy string
 	fullAuto       bool
 	environment    []string
@@ -49,10 +51,14 @@ func New(cfg config.CodexConfig) *Adapter {
 	for k, v := range cfg.Environment {
 		env = append(env, k+"="+v)
 	}
+	sandboxMode := cfg.SandboxMode
+	if sandboxMode == "" {
+		sandboxMode = "read-only"
+	}
 	return &Adapter{
 		binary:         cfg.Binary,
 		model:          cfg.Model,
-		sandbox:        cfg.Sandbox,
+		sandboxMode:    sandboxMode,
 		approvalPolicy: cfg.ApprovalPolicy,
 		fullAuto:       cfg.FullAuto,
 		environment:    env,
@@ -69,16 +75,12 @@ func (a *Adapter) Capabilities() agent.Capabilities {
 		Streaming:          true,
 		NativeSessions:     false,
 	}
-	// Codex CLI can execute shell commands when configured with full_auto
-	// or approval_policy that allows command execution.
-	if a.fullAuto || isPermissiveApprovalPolicy(a.approvalPolicy) {
+	// Shell is only advertised when the sandbox allows broader access or
+	// full_auto / never-approval are configured.
+	if a.fullAuto || a.sandboxMode == "danger-full-access" || a.approvalPolicy == "never" {
 		caps.Shell = true
 	}
 	return caps
-}
-
-func isPermissiveApprovalPolicy(policy string) bool {
-	return policy == "auto" || policy == "acceptEdits" || policy == "bypassPermissions"
 }
 
 func (a *Adapter) HealthCheck(ctx context.Context) error {
@@ -150,47 +152,55 @@ func (a *Adapter) run(ctx context.Context, request agent.Request, events chan<- 
 		return fmt.Errorf("Codex prompt exceeds %d-byte input limit", maxInput)
 	}
 
-	// Codex CLI non-interactive mode: "codex exec" accepts a prompt argument.
-	// We pass the prompt directly as a positional argument to avoid stdin races.
-	args := []string{"exec", request.Prompt}
+	// Official headless form (Codex CLI docs / help):
+	//   codex exec --json [--sandbox <mode>] [--ask-for-approval <policy>] <prompt>
+	// Prompt is positional; --json enables newline-delimited JSON event stream.
+	args := []string{"exec", "--json"}
 
+	if a.sandboxMode != "" {
+		// --sandbox <mode> (NOT a boolean flag). Valid modes:
+		// read-only | workspace-write | danger-full-access
+		args = append(args, "--sandbox", a.sandboxMode)
+	}
+	if a.approvalPolicy != "" {
+		// Config field approval_policy maps to official --ask-for-approval / -a.
+		// Valid values: untrusted | on-request | never
+		args = append(args, "--ask-for-approval", a.approvalPolicy)
+	}
 	if a.model != "" {
 		args = append(args, "--model", a.model)
 	}
-	if a.sandbox {
-		args = append(args, "--sandbox")
-	}
-	if a.approvalPolicy != "" {
-		args = append(args, "--approval-policy", a.approvalPolicy)
-	}
+	// --full-auto is a deprecated compatibility flag; prefer sandbox_mode.
+	// Still passed when configured so existing operators are not broken.
 	if a.fullAuto {
 		args = append(args, "--full-auto")
 	}
+	// Prompt is the final positional argument.
+	args = append(args, request.Prompt)
 
-	codexExec := exec.CommandContext(ctx, a.binary, args...)
-	configureProcess(codexExec)
-	codexExec.Dir = request.Workspace
-	codexExec.Env = append(os.Environ(), a.environment...)
+	cmd := exec.CommandContext(ctx, a.binary, args...)
+	configureProcess(cmd)
+	cmd.Dir = request.Workspace
+	cmd.Env = append(os.Environ(), a.environment...)
 
-	stdout, err := codexExec.StdoutPipe()
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("open Codex stdout: %w", err)
 	}
-	stderr, err := codexExec.StderrPipe()
+	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return fmt.Errorf("open Codex stderr: %w", err)
 	}
 
-	if err := codexExec.Start(); err != nil {
+	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start Codex CLI: %w", err)
 	}
 
-	var diagnostics bytes.Buffer
+	var diagnostics cappedBuffer
+	diagnostics.max = maxStderr
 	stderrDone := make(chan error, 1)
 	go func() {
-		// Cap stderr capture to prevent unbounded memory
-		limited := io.LimitReader(stderr, maxStderr)
-		_, copyErr := io.Copy(&diagnostics, limited)
+		_, copyErr := io.Copy(&diagnostics, stderr)
 		stderrDone <- copyErr
 	}()
 
@@ -199,10 +209,17 @@ func (a *Adapter) run(ctx context.Context, request agent.Request, events chan<- 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64*1024), maxOutputLine)
 
+	var protocolErr error
 	for scanner.Scan() {
-		line := scanner.Text()
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			if !send(ctx, events, agent.Event{Type: agent.EventText, Message: trimmed + "\n"}) {
+		parsed, parseErr := parseJSONLEvent(scanner.Bytes())
+		if parseErr != nil {
+			if protocolErr == nil {
+				protocolErr = parseErr
+			}
+			continue
+		}
+		for _, ev := range parsed {
+			if !send(ctx, events, ev) {
 				return ctx.Err()
 			}
 		}
@@ -210,7 +227,7 @@ func (a *Adapter) run(ctx context.Context, request agent.Request, events chan<- 
 
 	scanErr := scanner.Err()
 	stderrErr := <-stderrDone
-	waitErr := codexExec.Wait()
+	waitErr := cmd.Wait()
 	diagnosticText := strings.TrimSpace(diagnostics.String())
 
 	if ctx.Err() != nil {
@@ -222,14 +239,162 @@ func (a *Adapter) run(ctx context.Context, request agent.Request, events chan<- 
 	if stderrErr != nil {
 		return fmt.Errorf("read Codex diagnostics: %w", stderrErr)
 	}
+	if protocolErr != nil {
+		return fmt.Errorf("Codex CLI protocol error: %w", protocolErr)
+	}
 	if waitErr != nil {
 		if diagnosticText == "" {
 			diagnosticText = "no diagnostics"
 		}
 		return fmt.Errorf("Codex CLI failed: %w: %s", waitErr, diagnosticText)
 	}
-
 	return nil
+}
+
+// codexJSONLEvent is a partial schema for Codex CLI --json newline-delimited events.
+// Fields are optional; unknown types are ignored safely.
+type codexJSONLEvent struct {
+	Type    string `json:"type"`
+	Subtype string `json:"subtype,omitempty"`
+	// Common payload fields across event variants.
+	Message string `json:"message,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Content string `json:"content,omitempty"`
+	// item/agent_message style (experimental-json variants)
+	Item *struct {
+		Type    string `json:"type,omitempty"`
+		Text    string `json:"text,omitempty"`
+		Content string `json:"content,omitempty"`
+		Name    string `json:"name,omitempty"`
+		Status  string `json:"status,omitempty"`
+	} `json:"item,omitempty"`
+	// tool / function call style
+	Tool *struct {
+		Name   string `json:"name,omitempty"`
+		Status string `json:"status,omitempty"`
+	} `json:"tool,omitempty"`
+	// result / error
+	Result  string `json:"result,omitempty"`
+	Error   string `json:"error,omitempty"`
+	IsError bool   `json:"is_error,omitempty"`
+	// status progress
+	Status string `json:"status,omitempty"`
+}
+
+// parseJSONLEvent maps one Codex --json line into zero or more AgentBridge events.
+// Unknown event types produce no events (safe ignore). Invalid JSON is an error.
+func parseJSONLEvent(line []byte) ([]agent.Event, error) {
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		return nil, nil
+	}
+	var value codexJSONLEvent
+	if err := json.Unmarshal(line, &value); err != nil {
+		return nil, fmt.Errorf("decode Codex JSONL event: %w: %s", err, truncate(string(line), 200))
+	}
+
+	// Empty type with no useful fields: ignore.
+	if value.Type == "" {
+		return nil, nil
+	}
+
+	switch strings.ToLower(value.Type) {
+	case "assistant", "agent_message", "message", "text", "response":
+		text := firstNonEmpty(value.Text, value.Content, value.Message, value.Result)
+		if value.Item != nil {
+			text = firstNonEmpty(text, value.Item.Text, value.Item.Content)
+		}
+		if text == "" {
+			return nil, nil
+		}
+		return []agent.Event{{Type: agent.EventText, Message: text}}, nil
+
+	case "item", "item.completed", "item_completed":
+		// experimental-json item envelopes
+		if value.Item == nil {
+			return nil, nil
+		}
+		itemType := strings.ToLower(value.Item.Type)
+		switch itemType {
+		case "agent_message", "message", "text", "assistant":
+			text := firstNonEmpty(value.Item.Text, value.Item.Content)
+			if text == "" {
+				return nil, nil
+			}
+			return []agent.Event{{Type: agent.EventText, Message: text}}, nil
+		case "tool", "function_call", "command_execution", "command":
+			name := firstNonEmpty(value.Item.Name, "tool")
+			msg := "Codex tool " + name
+			if value.Item.Status != "" {
+				msg += ": " + strings.ToLower(value.Item.Status)
+			}
+			return []agent.Event{{Type: agent.EventTool, Message: msg}}, nil
+		default:
+			// Unknown item type: surface as status for observability.
+			msg := "Codex item " + firstNonEmpty(value.Item.Type, value.Type)
+			if value.Item.Status != "" {
+				msg += ": " + strings.ToLower(value.Item.Status)
+			}
+			return []agent.Event{{Type: agent.EventStatus, Message: msg}}, nil
+		}
+
+	case "tool", "tool_use", "tool_call", "function_call", "command", "command_execution":
+		name := "tool"
+		status := ""
+		if value.Tool != nil {
+			name = firstNonEmpty(value.Tool.Name, name)
+			status = value.Tool.Status
+		}
+		name = firstNonEmpty(name, value.Message)
+		msg := "Codex tool " + name
+		if status != "" {
+			msg += ": " + strings.ToLower(status)
+		} else if value.Status != "" {
+			msg += ": " + strings.ToLower(value.Status)
+		}
+		return []agent.Event{{Type: agent.EventTool, Message: msg}}, nil
+
+	case "status", "progress", "step", "session", "init", "system", "thinking", "reasoning":
+		msg := firstNonEmpty(value.Message, value.Text, value.Content, value.Status, value.Subtype)
+		if msg == "" {
+			msg = "Codex " + value.Type
+		} else if !strings.HasPrefix(strings.ToLower(msg), "codex") {
+			msg = "Codex " + msg
+		}
+		return []agent.Event{{Type: agent.EventStatus, Message: msg}}, nil
+
+	case "error", "failed":
+		msg := firstNonEmpty(value.Error, value.Message, value.Text, value.Result, "Codex error")
+		return []agent.Event{{Type: agent.EventStatus, Message: "Codex error: " + msg}}, nil
+
+	case "result", "done", "completed":
+		// Final result: emit text if present, otherwise a status.
+		text := firstNonEmpty(value.Text, value.Content, value.Message, value.Result)
+		if text != "" {
+			return []agent.Event{{Type: agent.EventText, Message: text}}, nil
+		}
+		return []agent.Event{{Type: agent.EventStatus, Message: "Codex completed"}}, nil
+
+	default:
+		// Unknown event type: safe ignore (no protocol error).
+		return nil, nil
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
 }
 
 func send(ctx context.Context, events chan<- agent.Event, event agent.Event) bool {
@@ -240,3 +405,21 @@ func send(ctx context.Context, events chan<- agent.Event, event agent.Event) boo
 		return false
 	}
 }
+
+type cappedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	remaining := b.max - b.buf.Len()
+	if remaining > 0 {
+		if remaining > len(p) {
+			remaining = len(p)
+		}
+		_, _ = b.buf.Write(p[:remaining])
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string { return b.buf.String() }

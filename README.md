@@ -21,7 +21,7 @@ Kubernetes provides a runtime for containers. Nginx routes network traffic. Agen
                     /     |      \
              sessions  policies  adapters
                           |
- 		Antigravity CLI (agy) / Claude Code / Codex CLI
+                 Antigravity CLI (agy) / Claude Code / Codex CLI
 ```
 
 ## Why AgentBridge
@@ -50,11 +50,11 @@ AgentBridge separates those concerns:
 | Persistent sessions | SQLite |
 | Workspace allowlist | Yes |
 | Claude Code adapter (`claude`) | Yes (v0.2) |
-| OpenAI Codex CLI adapter (`codex`) | Yes (v0.3, conservative stdout streaming) |
+| OpenAI Codex CLI adapter (`codex`) | Yes (v0.3, JSONL streaming) |
 
 Antigravity 1.1.3 streams execution steps and tool state. Assistant text is returned in the final `result.response`, so clients receive live operational progress followed by the complete answer.
 
-The Codex CLI adapter runs `codex exec <prompt>` in non-interactive mode and streams stdout line-by-line as plain text events. Structured JSON streaming is not available from Codex CLI in its current version, so progress granularity is per-line rather than per-step.
+The Codex CLI adapter uses `codex exec --json` and maps newline-delimited JSON events to AgentBridge stream events. Known event types (assistant messages, tool calls, status progress) are mapped to `EventText`, `EventTool`, or `EventStatus` respectively. Unknown event types are safely ignored. If a JSON parse error occurs, the stream returns a clear protocol error rather than dropping the data.
 
 ## Quick Start
 
@@ -235,7 +235,7 @@ adapters:
     enabled: false
     binary: codex
     model: ""
-    sandbox: true
+    sandbox_mode: read-only
     approval_policy: ""
     full_auto: false
     environment: {}
@@ -260,7 +260,20 @@ Antigravity execution permissions are configurable through three adapter setting
 | `sandbox` | `true`, `false` | Enables Antigravity terminal restrictions |
 | `dangerously_skip_permissions` | `true`, `false` | Auto-approves Antigravity tool permission requests |
 
-`security.allow_shell` is the upper policy gate. When it is `false`, AgentBridge requires `mode: plan` and rejects permission bypass. Enabling `dangerously_skip_permissions` also requires `sandbox: true`.
+Codex CLI permissions are configured through adapter settings that map to official CLI flags:
+
+| Setting | Values | Maps to | Purpose |
+| --- | --- | --- | --- |
+| `sandbox_mode` | `read-only`, `workspace-write`, `danger-full-access` | `--sandbox <mode>` | Controls filesystem and command isolation |
+| `approval_policy` | `untrusted`, `on-request`, `never` | `--ask-for-approval <policy>` | Controls when Codex asks for user approval |
+| `full_auto` | `true`, `false` | `--full-auto` (deprecated) | Compatibility flag; prefer `sandbox_mode` |
+
+`security.allow_shell` is the upper policy gate. When it is `false`:
+
+- Antigravity requires `mode: plan` and rejects permission bypass
+- Codex requires `sandbox_mode: read-only` (or empty) and rejects `approval_policy: never` and `full_auto: true`
+
+Enabling `dangerously_skip_permissions` also requires Antigravity `sandbox: true`.
 
 The recommended approach is to keep the bypass disabled and configure narrowly scoped Antigravity `permissions.allow` rules in `~/.gemini/antigravity-cli/settings.json`. Headless `agy` cannot show interactive approval prompts.
 
@@ -278,6 +291,9 @@ adapters:
     mode: accept-edits
     sandbox: true
     dangerously_skip_permissions: true
+  codex:
+    sandbox_mode: workspace-write
+    approval_policy: on-request
 ```
 
 Permission bypass is powerful. Use it only inside an isolated environment with restricted mounts, credentials, networking, CPU, memory, and process limits. See [`docs/security.md`](docs/security.md) for the full threat model.
@@ -335,8 +351,8 @@ Adapters own binary discovery, command construction, native event parsing, cance
 
 ## Roadmap
 
-- OpenAI Codex CLI adapter
-- Additional CLI agent adapters
+- OpenAI additional CLI agent adapters (e.g. Google Gemini CLI, Cursor)
+- External adapter plugin protocol
 - External adapter plugin protocol
 - Streamable HTTP transport with authentication
 - Prometheus metrics and OpenTelemetry tracing

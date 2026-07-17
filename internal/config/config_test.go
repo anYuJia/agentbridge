@@ -116,8 +116,8 @@ func TestConfigCodexDefaultDisabled(t *testing.T) {
 	if cfg.Adapters.Codex.Binary != "codex" {
 		t.Errorf("expected default binary 'codex', got %q", cfg.Adapters.Codex.Binary)
 	}
-	if !cfg.Adapters.Codex.Sandbox {
-		t.Error("codex sandbox should default to true")
+	if cfg.Adapters.Codex.SandboxMode != "read-only" {
+		t.Errorf("expected default sandbox_mode 'read-only', got %q", cfg.Adapters.Codex.SandboxMode)
 	}
 }
 
@@ -127,6 +127,45 @@ func TestConfigCodexRequiresBinaryWhenEnabled(t *testing.T) {
 	cfg.Adapters.Codex.Binary = ""
 	if err := cfg.Validate(); err == nil || !contains(err.Error(), "binary must not be empty") {
 		t.Fatalf("expected empty binary error, got: %v", err)
+	}
+}
+
+func TestConfigCodexRejectsInvalidSandboxMode(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.SandboxMode = "invalid_mode"
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "unsupported Codex sandbox_mode") {
+		t.Fatalf("expected unsupported sandbox_mode error, got: %v", err)
+	}
+}
+
+func TestConfigCodexDangerFullAccessRequiresAllowShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.SandboxMode = "danger-full-access"
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "danger-full-access") {
+		t.Fatalf("expected danger-full-access requires allow_shell, got: %v", err)
+	}
+}
+
+func TestConfigCodexWorkspaceWriteRequiresAllowShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.SandboxMode = "workspace-write"
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "workspace-write") {
+		t.Fatalf("expected workspace-write requires allow_shell, got: %v", err)
+	}
+}
+
+func TestConfigCodexReadOnlyAllowedWithoutShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.SandboxMode = "read-only"
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("read-only sandbox should be allowed without shell: %v", err)
 	}
 }
 
@@ -140,47 +179,7 @@ func TestConfigCodexFullAutoRequiresAllowShell(t *testing.T) {
 	}
 }
 
-func TestConfigCodexPermissivePolicyRequiresAllowShell(t *testing.T) {
-	cfg := config.Default()
-	cfg.Adapters.Codex.Enabled = true
-	cfg.Adapters.Codex.ApprovalPolicy = "auto"
-	cfg.Security.AllowShell = false
-	if err := cfg.Validate(); err == nil || !contains(err.Error(), "approval_policy") {
-		t.Fatalf("expected approval_policy requires allow_shell, got: %v", err)
-	}
-}
-
-func TestConfigCodexSandboxTrueWhenShellDisabled(t *testing.T) {
-	cfg := config.Default()
-	cfg.Adapters.Codex.Enabled = true
-	cfg.Adapters.Codex.Sandbox = false
-	cfg.Security.AllowShell = false
-	if err := cfg.Validate(); err == nil || !contains(err.Error(), "sandbox") {
-		t.Fatalf("expected sandbox must be true error, got: %v", err)
-	}
-}
-
-func TestConfigWeightsSupportsCodex(t *testing.T) {
-	cfg := config.Default()
-	cfg.Routing.Weights["codex"] = 50
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("codex in routing weights should be valid: %v", err)
-	}
-}
-
-func TestConfigCodexPlanPolicyAllowedWithoutShell(t *testing.T) {
-	cfg := config.Default()
-	cfg.Adapters.Codex.Enabled = true
-	cfg.Adapters.Codex.ApprovalPolicy = "plan"
-	cfg.Adapters.Codex.FullAuto = false
-	cfg.Adapters.Codex.Sandbox = true
-	cfg.Security.AllowShell = false
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("plan approval_policy should be allowed without shell: %v", err)
-	}
-}
-
-func TestConfigCodexInvalidApprovalPolicy(t *testing.T) {
+func TestConfigCodexRejectsInvalidApprovalPolicy(t *testing.T) {
 	cfg := config.Default()
 	cfg.Adapters.Codex.Enabled = true
 	cfg.Adapters.Codex.ApprovalPolicy = "invalid_policy"
@@ -189,14 +188,43 @@ func TestConfigCodexInvalidApprovalPolicy(t *testing.T) {
 	}
 }
 
-func TestConfigCodexFullAutoValidWithShell(t *testing.T) {
+func TestConfigCodexApprovalNeverRequiresAllowShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.ApprovalPolicy = "never"
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err == nil || !contains(err.Error(), "never") {
+		t.Fatalf("expected 'never' approval requires allow_shell, got: %v", err)
+	}
+}
+
+func TestConfigCodexApprovalUntrustedAllowedWithoutShell(t *testing.T) {
+	cfg := config.Default()
+	cfg.Adapters.Codex.Enabled = true
+	cfg.Adapters.Codex.ApprovalPolicy = "untrusted"
+	cfg.Adapters.Codex.SandboxMode = "read-only"
+	cfg.Security.AllowShell = false
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("untrusted approval with read-only should be allowed: %v", err)
+	}
+}
+
+func TestConfigCodexDangerFullAccessAndNeverValidWithShell(t *testing.T) {
 	cfg := config.Default()
 	cfg.Security.AllowShell = true
 	cfg.Adapters.Codex.Enabled = true
-	cfg.Adapters.Codex.FullAuto = true
-	cfg.Adapters.Codex.Sandbox = true
+	cfg.Adapters.Codex.SandboxMode = "danger-full-access"
+	cfg.Adapters.Codex.ApprovalPolicy = "never"
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("full_auto with allow_shell should be valid: %v", err)
+		t.Fatalf("danger-full-access+never with allow_shell should be valid: %v", err)
+	}
+}
+
+func TestConfigWeightsSupportsCodex(t *testing.T) {
+	cfg := config.Default()
+	cfg.Routing.Weights["codex"] = 50
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("codex in routing weights should be valid: %v", err)
 	}
 }
 

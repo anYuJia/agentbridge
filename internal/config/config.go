@@ -78,7 +78,7 @@ type CodexConfig struct {
 	Enabled        bool              `yaml:"enabled"`
 	Binary         string            `yaml:"binary"`
 	Model          string            `yaml:"model"`
-	Sandbox        bool              `yaml:"sandbox"`
+	SandboxMode    string            `yaml:"sandbox_mode"`
 	ApprovalPolicy string            `yaml:"approval_policy"`
 	FullAuto       bool              `yaml:"full_auto"`
 	Environment    map[string]string `yaml:"environment"`
@@ -121,7 +121,7 @@ func Default() Config {
 				Enabled:        false,
 				Binary:         "codex",
 				Model:          "",
-				Sandbox:        true,
+				SandboxMode:    "read-only",
 				ApprovalPolicy: "",
 				FullAuto:       false,
 				Environment:    map[string]string{},
@@ -265,25 +265,35 @@ func (c Config) Validate() error {
 		if c.Adapters.Codex.Binary == "" {
 			return errors.New("adapters.codex.binary must not be empty")
 		}
-		// full_auto is the dangerous permission mode — requires allow_shell
+		// Validate sandbox_mode
+		switch c.Adapters.Codex.SandboxMode {
+		case "", "read-only", "workspace-write", "danger-full-access":
+		default:
+			return fmt.Errorf("unsupported Codex sandbox_mode %q", c.Adapters.Codex.SandboxMode)
+		}
+		// When allow_shell is false, only read-only sandbox_mode is allowed.
+		if !c.Security.AllowShell && c.Adapters.Codex.SandboxMode == "danger-full-access" {
+			return errors.New("Codex sandbox_mode danger-full-access requires security.allow_shell to be true")
+		}
+		if !c.Security.AllowShell && c.Adapters.Codex.SandboxMode == "workspace-write" {
+			return errors.New("Codex sandbox_mode workspace-write requires security.allow_shell to be true")
+		}
+		// full_auto (deprecated) gates: requires allow_shell.
 		if c.Adapters.Codex.FullAuto && !c.Security.AllowShell {
 			return errors.New("Codex full_auto requires security.allow_shell to be true")
 		}
-		// Permissive approval policies require allow_shell
+		// Validate approval_policy (maps to --ask-for-approval).
 		if c.Adapters.Codex.ApprovalPolicy != "" {
 			allowedPolicies := map[string]bool{
-				"plan": true, "auto": true, "acceptEdits": true, "bypassPermissions": true,
+				"untrusted": true, "on-request": true, "never": true,
 			}
 			if !allowedPolicies[c.Adapters.Codex.ApprovalPolicy] {
-				return fmt.Errorf("unsupported Codex approval_policy %q", c.Adapters.Codex.ApprovalPolicy)
+				return fmt.Errorf("unsupported Codex approval_policy %q (valid: untrusted, on-request, never)", c.Adapters.Codex.ApprovalPolicy)
 			}
-			if !c.Security.AllowShell && isPermissiveCodexPolicy(c.Adapters.Codex.ApprovalPolicy) {
-				return errors.New("Codex approval_policy requires security.allow_shell to be true for non-plan policies")
+			// "never" is the most permissive — skips user approval for file edits and commands.
+			if !c.Security.AllowShell && c.Adapters.Codex.ApprovalPolicy == "never" {
+				return errors.New("Codex approval_policy never requires security.allow_shell to be true")
 			}
-		}
-		// When allow_shell is false, sandbox must be true (safe default).
-		if !c.Security.AllowShell && !c.Adapters.Codex.Sandbox {
-			return errors.New("Codex sandbox must be true when security.allow_shell is false")
 		}
 	}
 
@@ -304,10 +314,4 @@ func (c Config) Validate() error {
 	}
 
 	return nil
-}
-
-// isPermissiveCodexPolicy returns true for policies that allow code
-// modification or command execution without explicit approval.
-func isPermissiveCodexPolicy(policy string) bool {
-	return policy == "auto" || policy == "acceptEdits" || policy == "bypassPermissions"
 }
