@@ -38,7 +38,7 @@ func NewRoot(version string) *cobra.Command {
 				return err
 			}
 			defer logger.Sync()
-			return app.RunServer(cmd.Context(), cfg, version, logger)
+			return app.RunServerWithConfigPath(cmd.Context(), cfg, configPath, version, logger)
 		},
 	})
 	root.AddCommand(&cobra.Command{

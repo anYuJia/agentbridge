@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/anYuJia/agentbridge/internal/agent"
@@ -41,6 +42,7 @@ type RouteRequest struct {
 
 type Router struct {
 	manager *agent.Manager
+	mu      sync.RWMutex
 	config  config.RoutingConfig
 	counter uint64
 }
@@ -53,6 +55,47 @@ func New(manager *agent.Manager, cfg config.RoutingConfig) *Router {
 		manager: manager,
 		config:  cfg,
 	}
+}
+
+// UpdateConfig replaces the routing configuration used for future Route calls.
+// Safe for SIGHUP reload of weights and default_strategy.
+func (r *Router) UpdateConfig(cfg config.RoutingConfig) {
+	if cfg.DefaultStrategy == "" {
+		cfg.DefaultStrategy = "auto"
+	}
+	// Copy weights map so callers cannot mutate router state after update.
+	if cfg.Weights != nil {
+		copied := make(map[string]int, len(cfg.Weights))
+		for k, v := range cfg.Weights {
+			copied[k] = v
+		}
+		cfg.Weights = copied
+	}
+	r.mu.Lock()
+	r.config = cfg
+	r.mu.Unlock()
+}
+
+// Config returns a snapshot of the current routing configuration.
+func (r *Router) Config() config.RoutingConfig {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := r.config
+	if out.Weights != nil {
+		copied := make(map[string]int, len(out.Weights))
+		for k, v := range out.Weights {
+			copied[k] = v
+		}
+		out.Weights = copied
+	}
+	return out
+}
+
+// routingConfig returns a copy of the live routing config for Route decisions.
+func (r *Router) routingConfig() config.RoutingConfig {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.config
 }
 
 func isValidStrategy(s Strategy) bool {
@@ -85,9 +128,12 @@ func (r *Router) Route(ctx context.Context, req RouteRequest) (agent.Adapter, er
 		return nil, fmt.Errorf("unknown task type: %q", req.TaskType)
 	}
 
-	strategy := req.Strategy
-	if strategy == "" {
-		strategy = Strategy(r.config.DefaultStrategy)
+	cfg := r.routingConfig()
+	var strategy Strategy
+	if req.Strategy == "" {
+		strategy = Strategy(cfg.DefaultStrategy)
+	} else {
+		strategy = req.Strategy
 	}
 
 	// 1. Explicit agent / manual strategy
@@ -161,7 +207,7 @@ func (r *Router) Route(ctx context.Context, req RouteRequest) (agent.Adapter, er
 
 		var totalWeight int
 		for _, c := range candidates {
-			w := r.config.Weights[strings.ToLower(c.Name())]
+			w := cfg.Weights[strings.ToLower(c.Name())]
 			if w < 0 {
 				w = 0
 			}
@@ -172,7 +218,7 @@ func (r *Router) Route(ctx context.Context, req RouteRequest) (agent.Adapter, er
 			count := atomic.AddUint64(&r.counter, 1) - 1
 			val := int(count % uint64(totalWeight))
 			for _, c := range candidates {
-				w := r.config.Weights[strings.ToLower(c.Name())]
+				w := cfg.Weights[strings.ToLower(c.Name())]
 				if w < 0 {
 					w = 0
 				}
@@ -191,8 +237,8 @@ func (r *Router) Route(ctx context.Context, req RouteRequest) (agent.Adapter, er
 
 	// Auto Strategy: deterministically sort by configured weight (descending) and then name (ascending)
 	sort.Slice(candidates, func(i, j int) bool {
-		wI := r.config.Weights[strings.ToLower(candidates[i].Name())]
-		wJ := r.config.Weights[strings.ToLower(candidates[j].Name())]
+		wI := cfg.Weights[strings.ToLower(candidates[i].Name())]
+		wJ := cfg.Weights[strings.ToLower(candidates[j].Name())]
 		if wI != wJ {
 			return wI > wJ
 		}

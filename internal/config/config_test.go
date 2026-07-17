@@ -228,6 +228,59 @@ func TestConfigWeightsSupportsCodex(t *testing.T) {
 	}
 }
 
+func TestOperationsDefaultsDisabled(t *testing.T) {
+	cfg := config.Default()
+	if cfg.Operations.Enabled {
+		t.Fatal("operations server must be disabled by default")
+	}
+	if cfg.Operations.Listen != "127.0.0.1:9090" {
+		t.Fatalf("operations listen = %q", cfg.Operations.Listen)
+	}
+}
+
+func TestLoadOperationsConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := []byte("operations:\n  enabled: true\n  listen: 127.0.0.1:9191\n  health_path: /live\n  readiness_path: /ready\n  metrics_path: /metrics\n")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Operations.Enabled || cfg.Operations.HealthPath != "/live" {
+		t.Fatalf("operations config not loaded: %+v", cfg.Operations)
+	}
+}
+
+func TestOperationsRejectsInvalidAndDuplicatePaths(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func(*config.Config)
+	}{
+		{name: "relative", edit: func(cfg *config.Config) { cfg.Operations.HealthPath = "healthz" }},
+		{name: "duplicate", edit: func(cfg *config.Config) { cfg.Operations.HealthPath = cfg.Operations.ReadinessPath }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := config.Default()
+			test.edit(&cfg)
+			if err := cfg.Validate(); err == nil {
+				t.Fatal("invalid operations paths were accepted")
+			}
+		})
+	}
+}
+
+func TestLoadRejectsUnknownOperationsField(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("operations:\n  enabled: false\n  typo_path: /bad\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Load(path); err == nil {
+		t.Fatal("unknown operations field was accepted")
+	}
+}
+
 // contains is a helper to avoid importing strings in test helpers
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && containsInternal(s, substr)
