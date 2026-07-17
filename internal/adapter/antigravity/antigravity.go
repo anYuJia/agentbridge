@@ -52,6 +52,16 @@ func New(cfg config.AntigravityConfig) *Adapter {
 }
 
 func (a *Adapter) Name() string { return "agy" }
+func (a *Adapter) Capabilities() agent.Capabilities {
+	return agent.Capabilities{
+		CodeReview:         true,
+		ArchitectureReview: true,
+		Research:           true,
+		Shell:              true,
+		Streaming:          true,
+		NativeSessions:     false,
+	}
+}
 
 func (a *Adapter) HealthCheck(ctx context.Context) error {
 	if _, err := exec.LookPath(a.binary); err != nil {

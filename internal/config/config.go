@@ -19,6 +19,7 @@ type Config struct {
 	Session  SessionConfig  `yaml:"session"`
 	Security SecurityConfig `yaml:"security"`
 	Adapters AdaptersConfig `yaml:"adapters"`
+	Routing  RoutingConfig  `yaml:"routing"`
 }
 
 type ServerConfig struct {
@@ -47,6 +48,7 @@ type SecurityConfig struct {
 
 type AdaptersConfig struct {
 	Antigravity AntigravityConfig `yaml:"antigravity"`
+	Claude      ClaudeConfig      `yaml:"claude"`
 }
 
 type AntigravityConfig struct {
@@ -61,6 +63,21 @@ type AntigravityConfig struct {
 	Environment                map[string]string `yaml:"environment"`
 }
 
+type ClaudeConfig struct {
+	Enabled                    bool              `yaml:"enabled"`
+	Binary                     string            `yaml:"binary"`
+	Model                      string            `yaml:"model"`
+	PermissionMode             string            `yaml:"permission_mode"`
+	DangerouslySkipPermissions bool              `yaml:"dangerously_skip_permissions"`
+	MaxBudgetUSD               float64           `yaml:"max_budget_usd"`
+	Environment                map[string]string `yaml:"environment"`
+}
+
+type RoutingConfig struct {
+	DefaultStrategy string         `yaml:"default_strategy"`
+	Weights         map[string]int `yaml:"weights"`
+}
+
 func Default() Config {
 	return Config{
 		Server:  ServerConfig{Name: "agentbridge"},
@@ -72,14 +89,31 @@ func Default() Config {
 			AllowShell:    false,
 			AllowedRoots:  []string{"."},
 		},
-		Adapters: AdaptersConfig{Antigravity: AntigravityConfig{
-			Enabled:      true,
-			Binary:       "agy",
-			Mode:         "plan",
-			Sandbox:      true,
-			PrintTimeout: 5 * time.Minute,
-			Environment:  map[string]string{},
-		}},
+		Adapters: AdaptersConfig{
+			Antigravity: AntigravityConfig{
+				Enabled:      true,
+				Binary:       "agy",
+				Mode:         "plan",
+				Sandbox:      true,
+				PrintTimeout: 5 * time.Minute,
+				Environment:  map[string]string{},
+			},
+			Claude: ClaudeConfig{
+				Enabled:                    false,
+				Binary:                     "claude",
+				PermissionMode:             "plan",
+				DangerouslySkipPermissions: false,
+				MaxBudgetUSD:               0,
+				Environment:                map[string]string{},
+			},
+		},
+		Routing: RoutingConfig{
+			DefaultStrategy: "auto",
+			Weights: map[string]int{
+				"agy":    100,
+				"claude": 90,
+			},
+		},
 	}
 }
 
@@ -172,6 +206,24 @@ func (c Config) Validate() error {
 		}
 		if c.Adapters.Antigravity.PrintTimeout <= 0 {
 			return errors.New("adapters.antigravity.print_timeout must be positive")
+		}
+	}
+	if c.Adapters.Claude.Enabled {
+		if c.Adapters.Claude.Binary == "" {
+			return errors.New("adapters.claude.binary must not be empty")
+		}
+		switch c.Adapters.Claude.PermissionMode {
+		case "acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan":
+		default:
+			return fmt.Errorf("unsupported Claude permission mode %q", c.Adapters.Claude.PermissionMode)
+		}
+		if !c.Security.AllowShell && c.Adapters.Claude.PermissionMode != "plan" {
+			return errors.New("Claude permission mode must be plan when security.allow_shell is false")
+		}
+		if c.Adapters.Claude.DangerouslySkipPermissions {
+			if !c.Security.AllowShell {
+				return errors.New("dangerously_skip_permissions requires security.allow_shell to be true")
+			}
 		}
 	}
 	return nil

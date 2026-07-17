@@ -8,7 +8,9 @@ import (
 
 	"github.com/anYuJia/agentbridge/internal/agent"
 	"github.com/anYuJia/agentbridge/internal/bridge"
+	"github.com/anYuJia/agentbridge/internal/config"
 	mcpserver "github.com/anYuJia/agentbridge/internal/mcp"
+	"github.com/anYuJia/agentbridge/internal/router"
 	"github.com/anYuJia/agentbridge/internal/session"
 	bridgesqlite "github.com/anYuJia/agentbridge/internal/storage/sqlite"
 	"github.com/anYuJia/agentbridge/internal/workspace"
@@ -18,6 +20,7 @@ import (
 type fakeAdapter struct{}
 
 func (*fakeAdapter) Name() string                      { return "agy" }
+func (*fakeAdapter) Capabilities() agent.Capabilities  { return agent.Capabilities{} }
 func (*fakeAdapter) HealthCheck(context.Context) error { return nil }
 func (*fakeAdapter) Execute(context.Context, agent.Request) (agent.Response, error) {
 	return agent.Response{Content: "ok"}, nil
@@ -48,7 +51,8 @@ func TestAskAgentOverMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := bridge.NewService(agents, session.NewManager(store, 10, 1000), validator, time.Minute)
+	r := router.New(agents, config.Default().Routing)
+	service := bridge.NewService(agents, session.NewManager(store, 10, 1000), validator, time.Minute, r, config.Default())
 	server := mcpserver.New("test", "v0", service)
 
 	progress := make(chan string, 4)
@@ -91,5 +95,76 @@ func TestAskAgentOverMCP(t *testing.T) {
 	case <-progress:
 	case <-time.After(time.Second):
 		t.Fatal("no progress notification received")
+	}
+}
+
+func TestListAgentsOverMCP(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store, err := bridgesqlite.Open(ctx, filepath.Join(root, "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	agents, err := agent.NewManager(2, &fakeAdapter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validator, err := workspace.NewValidator(true, []string{root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := router.New(agents, config.Default().Routing)
+	service := bridge.NewService(agents, session.NewManager(store, 10, 1000), validator, time.Minute, r, config.Default())
+	server := mcpserver.New("test", "v0", service)
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0"}, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Protocol().Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+
+	result, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_agents",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("tool error: %#v", result.Content)
+	}
+
+	structured, ok := result.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("expected map, got: %#v", result.StructuredContent)
+	}
+	agentsList, ok := structured["agents"].([]any)
+	if !ok || len(agentsList) == 0 {
+		t.Fatalf("expected agents array in response, got: %#v", structured)
+	}
+
+	foundAgy := false
+	for _, item := range agentsList {
+		agentMap, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if agentMap["name"] == "agy" {
+			foundAgy = true
+			if agentMap["enabled"] != true {
+				t.Errorf("expected agy enabled, got: %v", agentMap["enabled"])
+			}
+		}
+	}
+	if !foundAgy {
+		t.Error("expected agy to be listed in agents list")
 	}
 }

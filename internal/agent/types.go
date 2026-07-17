@@ -2,6 +2,16 @@ package agent
 
 import "time"
 
+// Capabilities describes the supported tasks and features of an adapter.
+type Capabilities struct {
+	CodeReview         bool
+	ArchitectureReview bool
+	Research           bool
+	Shell              bool
+	Streaming          bool
+	NativeSessions     bool
+}
+
 // Request is the adapter-independent unit of work sent to a CLI agent.
 type Request struct {
 	SessionID string

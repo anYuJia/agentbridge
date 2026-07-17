@@ -19,6 +19,7 @@ type Manager struct {
 // Adapter is implemented by every CLI integration.
 type Adapter interface {
 	Name() string
+	Capabilities() Capabilities
 	HealthCheck(context.Context) error
 	Execute(context.Context, Request) (Response, error)
 	Stream(context.Context, Request) Stream

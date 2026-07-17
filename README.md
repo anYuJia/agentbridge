@@ -49,8 +49,8 @@ AgentBridge separates those concerns:
 | Streaming step and tool progress | Yes |
 | Persistent sessions | SQLite |
 | Workspace allowlist | Yes |
-| Configurable permissions | Yes |
-| Claude Code, Codex, Aider, OpenCode adapters | Planned |
+| Claude Code adapter (`claude`) | Yes (v0.2) |
+| Codex, Aider, OpenCode adapters | Planned |
 | A2A and remote workers | Planned |
 
 Antigravity 1.1.3 streams execution steps and tool state. Assistant text is returned in the final `result.response`, so clients receive live operational progress followed by the complete answer.
@@ -113,20 +113,66 @@ Start the server manually with:
 
 ## Tool Contract
 
-AgentBridge exposes `ask_agent`:
+AgentBridge exposes `ask_agent` to interact with CLI agents:
 
 ```json
 {
-  "agent": "agy",
+  "agent": "optional-agent-name",
+  "strategy": "manual|auto|weighted",
+  "task_type": "general|code_review|architecture_review|research",
   "prompt": "Review this project's concurrency design.",
   "workspace": "/absolute/path/to/project",
   "session_id": "optional-session-uuid"
 }
 ```
 
-`agent` defaults to `agy`; `antigravity` is accepted as an alias. Omit `session_id` to create a session, then reuse the returned ID to continue the bounded conversation history.
+- **`agent`**: Explicit target agent name (e.g. `agy`, `claude`). Defaults to `agy` if omitted and `strategy` is `manual` or not set.
+- **`strategy`**: Routing strategy.
+  - `manual`: Direct routing to the specified `agent`.
+  - `auto` (default): Deterministically selects the best healthy agent according to `task_type` capabilities and configured weights.
+  - `weighted`: Selects from healthy matching agents based on weight configuration.
+- **`task_type`**: Task profiles mapping to required capabilities (`general`, `code_review`, `architecture_review`, `research`).
+- **`session_id`**: Reusable session UUID to continue the conversation.
 
-When the MCP caller supplies a progress token, AgentBridge emits `notifications/progress` for Antigravity initialization, reasoning steps, and tool activity.
+When the MCP caller supplies a progress token, AgentBridge emits `notifications/progress` for agent initialization, reasoning steps, and tool activity.
+
+AgentBridge also exposes `list_agents` to check status and metadata of registered agents:
+
+Example call result:
+```json
+{
+  "agents": [
+    {
+      "name": "agy",
+      "enabled": true,
+      "healthy": true,
+      "capabilities": {
+        "CodeReview": true,
+        "ArchitectureReview": true,
+        "Research": true,
+        "Shell": true,
+        "Streaming": true,
+        "NativeSessions": false
+      },
+      "configured_weight": 100
+    },
+    {
+      "name": "claude",
+      "enabled": true,
+      "healthy": true,
+      "capabilities": {
+        "CodeReview": true,
+        "ArchitectureReview": true,
+        "Research": true,
+        "Shell": true,
+        "Streaming": true,
+        "NativeSessions": true
+      },
+      "configured_weight": 90
+    }
+  ]
+}
+```
 
 ## Configuration
 
@@ -162,6 +208,20 @@ adapters:
     dangerously_skip_permissions: false
     print_timeout: 5m
     environment: {}
+  claude:
+    enabled: false
+    binary: claude
+    model: ""
+    permission_mode: plan
+    dangerously_skip_permissions: false
+    max_budget_usd: 0
+    environment: {}
+
+routing:
+  default_strategy: auto
+  weights:
+    agy: 100
+    claude: 90
 ```
 
 Environment variables are expanded at startup. Unknown YAML fields are rejected to prevent misspelled security settings from silently falling back to defaults.

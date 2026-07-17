@@ -8,15 +8,28 @@ import (
 	"time"
 
 	"github.com/anYuJia/agentbridge/internal/agent"
+	"github.com/anYuJia/agentbridge/internal/config"
+	"github.com/anYuJia/agentbridge/internal/router"
 	"github.com/anYuJia/agentbridge/internal/session"
 	"github.com/anYuJia/agentbridge/internal/workspace"
 )
 
 type AskRequest struct {
 	Agent     string
+	Strategy  string
+	TaskType  string
 	Prompt    string
 	Workspace string
 	SessionID string
+}
+
+type AgentInfo struct {
+	Name             string             `json:"name"`
+	Enabled          bool               `json:"enabled"`
+	Healthy          bool               `json:"healthy"`
+	Capabilities     agent.Capabilities `json:"capabilities"`
+	ConfiguredWeight int                `json:"configured_weight"`
+	HealthError      string             `json:"health_error,omitempty"`
 }
 
 type Service struct {
@@ -24,24 +37,76 @@ type Service struct {
 	sessions  *session.Manager
 	workspace *workspace.Validator
 	timeout   time.Duration
+	router    *router.Router
+	cfg       config.Config
 }
 
-func NewService(agents *agent.Manager, sessions *session.Manager, workspace *workspace.Validator, timeout time.Duration) *Service {
-	return &Service{agents: agents, sessions: sessions, workspace: workspace, timeout: timeout}
+func NewService(agents *agent.Manager, sessions *session.Manager, workspace *workspace.Validator, timeout time.Duration, router *router.Router, cfg config.Config) *Service {
+	return &Service{agents: agents, sessions: sessions, workspace: workspace, timeout: timeout, router: router, cfg: cfg}
+}
+
+func (s *Service) ListAgents(ctx context.Context) []AgentInfo {
+	var list []AgentInfo
+	names := []string{"agy", "claude"}
+	for _, name := range s.agents.Names() {
+		found := false
+		for _, n := range names {
+			if n == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			names = append(names, name)
+		}
+	}
+	for _, name := range names {
+		var info AgentInfo
+		info.Name = name
+		info.ConfiguredWeight = s.cfg.Routing.Weights[name]
+
+		enabled := false
+		if name == "agy" {
+			enabled = s.cfg.Adapters.Antigravity.Enabled
+		} else if name == "claude" {
+			enabled = s.cfg.Adapters.Claude.Enabled
+		} else {
+			_, err := s.agents.Adapter(name)
+			enabled = (err == nil)
+		}
+		info.Enabled = enabled
+
+		if enabled {
+			adapter, err := s.agents.Adapter(name)
+			if err == nil {
+				info.Capabilities = adapter.Capabilities()
+				healthErr := adapter.HealthCheck(ctx)
+				if healthErr != nil {
+					info.Healthy = false
+					info.HealthError = healthErr.Error()
+				} else {
+					info.Healthy = true
+				}
+			} else {
+				info.Enabled = false
+			}
+		}
+		list = append(list, info)
+	}
+	return list
 }
 
 // Ask validates, executes, streams, and persists one agent turn.
 func (s *Service) Ask(ctx context.Context, request AskRequest, onEvent func(agent.Event)) (agent.Response, error) {
-	agentName := strings.ToLower(strings.TrimSpace(request.Agent))
-	if agentName == "" {
-		agentName = "agy"
-	}
-	if agentName == "antigravity" {
-		agentName = "agy"
-	}
-	if _, err := s.agents.Adapter(agentName); err != nil {
+	adapter, err := s.router.Route(ctx, router.RouteRequest{
+		Agent:    request.Agent,
+		Strategy: router.Strategy(request.Strategy),
+		TaskType: router.TaskType(request.TaskType),
+	})
+	if err != nil {
 		return agent.Response{}, err
 	}
+	agentName := adapter.Name()
 	canonicalWorkspace, err := s.workspace.Validate(request.Workspace)
 	if err != nil {
 		return agent.Response{}, err
