@@ -37,11 +37,13 @@ func TestValidate(t *testing.T) {
 		cfg  config.OperationsConfig
 		want string
 	}{
-		{"empty listen", config.OperationsConfig{Enabled: true, Listen: "", HealthPath: "/h", ReadinessPath: "/r", MetricsPath: "/m"}, "listen must not be empty"},
-		{"non-slash health", config.OperationsConfig{Enabled: true, Listen: ":9090", HealthPath: "h", ReadinessPath: "/r", MetricsPath: "/m"}, "health_path must be an absolute HTTP path"},
-		{"empty readiness", config.OperationsConfig{Enabled: true, Listen: ":9090", HealthPath: "/h", ReadinessPath: "", MetricsPath: "/m"}, "readiness_path must not be empty"},
-		{"non-slash metrics", config.OperationsConfig{Enabled: true, Listen: ":9090", HealthPath: "/h", ReadinessPath: "/r", MetricsPath: "m"}, "metrics_path must be an absolute HTTP path"},
-		{"valid", config.OperationsConfig{Enabled: true, Listen: ":9090", HealthPath: "/h", ReadinessPath: "/r", MetricsPath: "/m"}, ""},
+		{"empty listen", config.OperationsConfig{Enabled: true, Listen: "", DashboardPath: "/", HealthPath: "/h", ReadinessPath: "/r", MetricsPath: "/m"}, "listen must not be empty"},
+		{"non-slash dashboard", config.OperationsConfig{Enabled: true, Listen: ":9090", DashboardPath: "dashboard", HealthPath: "/h", ReadinessPath: "/r", MetricsPath: "/m"}, "dashboard_path must be an absolute HTTP path"},
+		{"non-slash health", config.OperationsConfig{Enabled: true, Listen: ":9090", DashboardPath: "/", HealthPath: "h", ReadinessPath: "/r", MetricsPath: "/m"}, "health_path must be an absolute HTTP path"},
+		{"empty readiness", config.OperationsConfig{Enabled: true, Listen: ":9090", DashboardPath: "/", HealthPath: "/h", ReadinessPath: "", MetricsPath: "/m"}, "readiness_path must not be empty"},
+		{"non-slash metrics", config.OperationsConfig{Enabled: true, Listen: ":9090", DashboardPath: "/", HealthPath: "/h", ReadinessPath: "/r", MetricsPath: "m"}, "metrics_path must be an absolute HTTP path"},
+		{"duplicate dashboard metrics", config.OperationsConfig{Enabled: true, Listen: ":9090", DashboardPath: "/m", HealthPath: "/h", ReadinessPath: "/r", MetricsPath: "/m"}, "duplicates"},
+		{"valid", config.OperationsConfig{Enabled: true, Listen: ":9090", DashboardPath: "/", HealthPath: "/h", ReadinessPath: "/r", MetricsPath: "/m"}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -101,6 +103,7 @@ func startTestServer(t *testing.T, svc *bridge.Service, storage StorageProbe) (a
 	cfg := config.OperationsConfig{
 		Enabled:       true,
 		Listen:        "127.0.0.1:0",
+		DashboardPath: "/",
 		HealthPath:    "/healthz",
 		ReadinessPath: "/readyz",
 		MetricsPath:   "/metrics",
@@ -164,6 +167,42 @@ func TestHealthEndpoint(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if string(body) != "ok\n" {
 		t.Errorf("healthz body = %q", body)
+	}
+}
+
+func TestDashboardEndpoint(t *testing.T) {
+	svc := testService(t, agent.AgentStatus{
+		Adapter: &fakeAdapter{name: "agy"},
+		Enabled: true,
+	})
+	addr, _ := startTestServer(t, svc, okStorage{})
+
+	resp, err := http.Get("http://" + addr + "/")
+	if err != nil {
+		t.Fatalf("dashboard: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("dashboard = %d, want 200", resp.StatusCode)
+	}
+	if contentType := resp.Header.Get("Content-Type"); !strings.Contains(contentType, "text/html") {
+		t.Fatalf("content type = %q, want text/html", contentType)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	text := string(body)
+	for _, want := range []string{"AgentBridge Console", "/readyz", "/metrics", "Connected agents"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("dashboard missing %q", want)
+		}
+	}
+
+	postResp, err := http.Post("http://"+addr+"/", "text/plain", strings.NewReader(""))
+	if err != nil {
+		t.Fatalf("dashboard POST: %v", err)
+	}
+	defer postResp.Body.Close()
+	if postResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("dashboard POST = %d, want 405", postResp.StatusCode)
 	}
 }
 
@@ -326,7 +365,7 @@ func TestGracefulShutdown(t *testing.T) {
 func TestDrainMakesNotReady(t *testing.T) {
 	cfg := config.OperationsConfig{
 		Enabled: true, Listen: "127.0.0.1:0",
-		HealthPath: "/healthz", ReadinessPath: "/readyz", MetricsPath: "/metrics",
+		DashboardPath: "/", HealthPath: "/healthz", ReadinessPath: "/readyz", MetricsPath: "/metrics",
 	}
 	metrics := NewMetricsWithRegisterer(prometheus.NewRegistry())
 	svc := testService(t, agent.AgentStatus{Adapter: &fakeAdapter{name: "agy"}, Enabled: true})

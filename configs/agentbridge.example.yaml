@@ -60,6 +60,7 @@ operations:
   # Disabled by default. When enabled, runs in the same process as the MCP server.
   enabled: false
   listen: "127.0.0.1:9090"
+  dashboard_path: "/"
   health_path: "/healthz"
   readiness_path: "/readyz"
   metrics_path: "/metrics"

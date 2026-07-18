@@ -51,7 +51,8 @@ AgentBridge separates those concerns:
 | Workspace allowlist | Yes |
 | Claude Code adapter (`claude`) | Yes (v0.2) |
 | OpenAI Codex CLI adapter (`codex`) | Yes (v0.3, JSONL streaming) |
-| Optional ops HTTP server (`/healthz`, `/readyz`, `/metrics`) | Yes (v0.4, disabled by default) |
+| Optional ops HTTP server (`/`, `/healthz`, `/readyz`, `/metrics`) | Yes (v0.5, disabled by default) |
+| Local web dashboard | Yes (v0.5, read-only ops console) |
 | Prometheus metrics instrumentation | Yes (v0.4) |
 | Graceful drain on SIGINT/SIGTERM | Yes (v0.4) |
 | SIGHUP config reload (low-risk fields) | Yes (v0.4 routing reload skeleton) |
@@ -255,6 +256,7 @@ operations:
   # Optional HTTP ops server. Disabled by default; does not affect MCP stdio.
   enabled: false
   listen: "127.0.0.1:9090"
+  dashboard_path: "/"
   health_path: "/healthz"
   readiness_path: "/readyz"
   metrics_path: "/metrics"
@@ -272,6 +274,7 @@ Enable it in configuration:
 operations:
   enabled: true
   listen: "127.0.0.1:9090"
+  dashboard_path: "/"
   health_path: "/healthz"
   readiness_path: "/readyz"
   metrics_path: "/metrics"
@@ -279,9 +282,18 @@ operations:
 
 | Endpoint | Purpose |
 | --- | --- |
+| `GET /` | Read-only local web dashboard for runtime status, adapter health, and metrics summary. |
 | `GET /healthz` | Liveness. Returns `200` with body `ok` while the process is up. |
 | `GET /readyz` | Readiness. Checks storage ping and enabled adapters. Returns `200` when ready, `503` with JSON diagnostics when not. Disabled adapters do not fail readiness. |
 | `GET /metrics` | Prometheus exposition of request counters, durations, stream events, adapter health, sessions, and active requests. |
+
+Open the dashboard after enabling operations:
+
+```bash
+open http://127.0.0.1:9090/
+```
+
+The dashboard is intentionally read-only in v0.5. It does not edit configuration, start agent jobs, or expose prompts; it only reads the existing readiness and metrics endpoints.
 
 Example readiness response:
 
@@ -411,11 +423,11 @@ Adapters own binary discovery, command construction, native event parsing, cance
 - Additional CLI agent adapters (e.g. Google Gemini CLI, Cursor)
 - External adapter plugin protocol
 - Streamable HTTP transport with authentication
-- OpenTelemetry tracing and full ops dashboard
+- OpenTelemetry tracing and editable ops dashboard
 - Container and platform sandbox profiles
 - A2A protocol, remote workers, and multi-tenant policy
 
-v0.4 delivers the operations foundation (optional HTTP health/metrics, graceful drain, SIGHUP routing reload skeleton). See [`docs/roadmap.md`](docs/roadmap.md) for delivery phases.
+v0.5 adds the local read-only dashboard on top of the operations foundation. See [`docs/roadmap.md`](docs/roadmap.md) for delivery phases.
 
 ## Development
 

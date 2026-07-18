@@ -236,11 +236,14 @@ func TestOperationsDefaultsDisabled(t *testing.T) {
 	if cfg.Operations.Listen != "127.0.0.1:9090" {
 		t.Fatalf("operations listen = %q", cfg.Operations.Listen)
 	}
+	if cfg.Operations.DashboardPath != "/" {
+		t.Fatalf("operations dashboard path = %q", cfg.Operations.DashboardPath)
+	}
 }
 
 func TestLoadOperationsConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	data := []byte("operations:\n  enabled: true\n  listen: 127.0.0.1:9191\n  health_path: /live\n  readiness_path: /ready\n  metrics_path: /metrics\n")
+	data := []byte("operations:\n  enabled: true\n  listen: 127.0.0.1:9191\n  dashboard_path: /console\n  health_path: /live\n  readiness_path: /ready\n  metrics_path: /metrics\n")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +251,7 @@ func TestLoadOperationsConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Operations.Enabled || cfg.Operations.HealthPath != "/live" {
+	if !cfg.Operations.Enabled || cfg.Operations.DashboardPath != "/console" || cfg.Operations.HealthPath != "/live" {
 		t.Fatalf("operations config not loaded: %+v", cfg.Operations)
 	}
 }
@@ -259,6 +262,7 @@ func TestOperationsRejectsInvalidAndDuplicatePaths(t *testing.T) {
 		edit func(*config.Config)
 	}{
 		{name: "relative", edit: func(cfg *config.Config) { cfg.Operations.HealthPath = "healthz" }},
+		{name: "relative dashboard", edit: func(cfg *config.Config) { cfg.Operations.DashboardPath = "console" }},
 		{name: "duplicate", edit: func(cfg *config.Config) { cfg.Operations.HealthPath = cfg.Operations.ReadinessPath }},
 	} {
 		t.Run(test.name, func(t *testing.T) {

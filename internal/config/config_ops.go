@@ -10,6 +10,7 @@ import (
 type OperationsConfig struct {
 	Enabled       bool   `yaml:"enabled"`
 	Listen        string `yaml:"listen"`
+	DashboardPath string `yaml:"dashboard_path"`
 	MetricsPath   string `yaml:"metrics_path"`
 	HealthPath    string `yaml:"health_path"`
 	ReadinessPath string `yaml:"readiness_path"`
@@ -20,6 +21,7 @@ func DefaultOperations() OperationsConfig {
 	return OperationsConfig{
 		Enabled:       false,
 		Listen:        "127.0.0.1:9090",
+		DashboardPath: "/",
 		MetricsPath:   "/metrics",
 		HealthPath:    "/healthz",
 		ReadinessPath: "/readyz",
@@ -35,6 +37,7 @@ func (o OperationsConfig) Validate() error {
 		name string
 		path string
 	}{
+		{name: "dashboard_path", path: o.DashboardPath},
 		{name: "metrics_path", path: o.MetricsPath},
 		{name: "health_path", path: o.HealthPath},
 		{name: "readiness_path", path: o.ReadinessPath},

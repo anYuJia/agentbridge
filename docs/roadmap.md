@@ -40,10 +40,17 @@ Routing should begin with deterministic policy and observability. Model-based ro
 - storage readiness check in readiness probe;
 - disabled by default; does not affect MCP stdio server.
 
-## v0.5: plugin and deployment layer
+## v0.5: local dashboard
+
+- Read-only web dashboard served by the operations HTTP server;
+- macOS-inspired console for readiness, adapter health, session volume, and Prometheus summaries;
+- no separate frontend build chain; dashboard is embedded into the Go binary;
+- dashboard remains disabled unless `operations.enabled` is true.
+
+## v0.6: plugin and deployment layer
 
 - External adapter plugin protocol (subprocess RPC for portability)
-- Web dashboard for sessions, health, queues, and policy
+- Editable dashboard controls for sessions, queues, and policy
 - OpenTelemetry traces
 - Sandbox profiles using containers or platform isolation
 - Full configuration reload

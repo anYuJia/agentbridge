@@ -100,6 +100,7 @@ func (s *Server) Mux() http.Handler {
 	if s.metrics != nil {
 		mux.Handle(s.cfg.MetricsPath, s.metrics.Handler())
 	}
+	mux.HandleFunc(s.cfg.DashboardPath, s.dashboardHandler)
 	return mux
 }
 
@@ -188,6 +189,7 @@ func (s *Server) Start(ctx context.Context) error {
 	go func() {
 		s.logger.Info("operations HTTP server starting",
 			zap.String("listen", ln.Addr().String()),
+			zap.String("dashboard_path", s.cfg.DashboardPath),
 			zap.String("health_path", s.cfg.HealthPath),
 			zap.String("readiness_path", s.cfg.ReadinessPath),
 			zap.String("metrics_path", s.cfg.MetricsPath),

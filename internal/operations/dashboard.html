@@ -1,0 +1,941 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentBridge Console</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #eef1f6;
+      --ink: #111827;
+      --muted: #667085;
+      --faint: #98a2b3;
+      --line: rgba(17, 24, 39, 0.10);
+      --panel: rgba(255, 255, 255, 0.72);
+      --panel-strong: rgba(255, 255, 255, 0.92);
+      --sidebar: rgba(247, 248, 251, 0.78);
+      --accent: #007aff;
+      --green: #34c759;
+      --yellow: #ffcc00;
+      --red: #ff453a;
+      --shadow: 0 24px 70px rgba(31, 41, 55, 0.16);
+      --soft-shadow: 0 14px 40px rgba(31, 41, 55, 0.10);
+      --radius: 22px;
+      --radius-sm: 14px;
+      font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #101318;
+        --ink: #f5f7fb;
+        --muted: #a6adbb;
+        --faint: #737b8c;
+        --line: rgba(255, 255, 255, 0.10);
+        --panel: rgba(28, 31, 38, 0.72);
+        --panel-strong: rgba(32, 36, 44, 0.94);
+        --sidebar: rgba(22, 25, 32, 0.78);
+        --shadow: 0 26px 80px rgba(0, 0, 0, 0.38);
+        --soft-shadow: 0 16px 46px rgba(0, 0, 0, 0.26);
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at 12% 8%, rgba(0, 122, 255, 0.16), transparent 30%),
+        radial-gradient(circle at 90% 16%, rgba(52, 199, 89, 0.12), transparent 28%),
+        linear-gradient(135deg, var(--bg), color-mix(in srgb, var(--bg), #ffffff 12%));
+      color: var(--ink);
+      letter-spacing: 0;
+    }
+
+    button {
+      font: inherit;
+    }
+
+    .app {
+      width: min(1440px, calc(100vw - 32px));
+      min-height: calc(100vh - 32px);
+      margin: 16px auto;
+      display: grid;
+      grid-template-columns: 280px minmax(0, 1fr);
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 28px;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(26px) saturate(1.4);
+    }
+
+    .sidebar {
+      display: flex;
+      min-width: 0;
+      flex-direction: column;
+      padding: 18px;
+      border-right: 1px solid var(--line);
+      background: var(--sidebar);
+    }
+
+    .traffic {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 22px;
+    }
+
+    .dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 999px;
+    }
+
+    .dot.red { background: #ff5f57; }
+    .dot.yellow { background: #ffbd2e; }
+    .dot.green { background: #28c840; }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+
+    .mark {
+      width: 42px;
+      height: 42px;
+      display: grid;
+      place-items: center;
+      border-radius: 13px;
+      color: white;
+      background: linear-gradient(145deg, #111827, #303846);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 12px 24px rgba(17, 24, 39, 0.22);
+      font-weight: 800;
+      letter-spacing: 0;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      line-height: 1.1;
+      font-weight: 760;
+    }
+
+    .brand p {
+      margin: 3px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.3;
+    }
+
+    .nav {
+      display: grid;
+      gap: 6px;
+      margin-bottom: 18px;
+    }
+
+    .nav a {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 38px;
+      padding: 0 10px;
+      border-radius: 11px;
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 650;
+    }
+
+    .nav a.active {
+      color: var(--ink);
+      background: color-mix(in srgb, var(--panel-strong), transparent 12%);
+      box-shadow: inset 0 0 0 1px var(--line);
+    }
+
+    .nav svg, .tool svg {
+      width: 16px;
+      height: 16px;
+      stroke-width: 2;
+    }
+
+    .agent-list-label {
+      margin: 12px 10px 8px;
+      color: var(--faint);
+      font-size: 11px;
+      font-weight: 760;
+      text-transform: uppercase;
+    }
+
+    .agent-list {
+      display: grid;
+      gap: 8px;
+      min-height: 120px;
+    }
+
+    .agent-chip {
+      display: grid;
+      grid-template-columns: 34px minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: center;
+      padding: 9px;
+      border-radius: 14px;
+      background: color-mix(in srgb, var(--panel-strong), transparent 18%);
+      border: 1px solid transparent;
+    }
+
+    .agent-chip.selected {
+      border-color: color-mix(in srgb, var(--accent), transparent 62%);
+      background: color-mix(in srgb, var(--accent), transparent 90%);
+    }
+
+    .avatar {
+      width: 34px;
+      height: 34px;
+      display: grid;
+      place-items: center;
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--ink), transparent 90%);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
+
+    .agent-chip strong {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 13px;
+    }
+
+    .agent-chip span {
+      display: block;
+      margin-top: 2px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .state-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: var(--faint);
+      box-shadow: 0 0 0 4px color-mix(in srgb, var(--faint), transparent 84%);
+    }
+
+    .state-dot.ok {
+      background: var(--green);
+      box-shadow: 0 0 0 4px color-mix(in srgb, var(--green), transparent 84%);
+    }
+
+    .state-dot.warn {
+      background: var(--yellow);
+      box-shadow: 0 0 0 4px color-mix(in srgb, var(--yellow), transparent 82%);
+    }
+
+    .state-dot.bad {
+      background: var(--red);
+      box-shadow: 0 0 0 4px color-mix(in srgb, var(--red), transparent 84%);
+    }
+
+    .sidebar-footer {
+      margin-top: auto;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      background: color-mix(in srgb, var(--panel-strong), transparent 20%);
+    }
+
+    .sidebar-footer span {
+      display: block;
+      color: var(--faint);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .sidebar-footer code {
+      display: block;
+      margin-top: 6px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+    }
+
+    .main {
+      min-width: 0;
+      padding: 20px;
+      overflow-y: auto;
+    }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+
+    .toolbar-title strong {
+      display: block;
+      font-size: 13px;
+      font-weight: 760;
+    }
+
+    .toolbar-title span {
+      display: block;
+      margin-top: 3px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .tool-row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .tool {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 36px;
+      padding: 0 13px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      color: var(--ink);
+      background: var(--panel-strong);
+      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .tool.primary {
+      color: white;
+      border-color: color-mix(in srgb, var(--accent), #ffffff 22%);
+      background: linear-gradient(180deg, #1e8bff, #007aff);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(320px, 0.85fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    .hero, .panel {
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--panel-strong);
+      box-shadow: var(--soft-shadow);
+    }
+
+    .hero {
+      position: relative;
+      overflow: hidden;
+      padding: 26px;
+    }
+
+    .hero:after {
+      content: "";
+      position: absolute;
+      inset: auto -80px -100px auto;
+      width: 240px;
+      height: 240px;
+      border-radius: 999px;
+      background: radial-gradient(circle, color-mix(in srgb, var(--accent), transparent 55%), transparent 68%);
+      pointer-events: none;
+    }
+
+    .status-line {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 28px;
+      padding: 0 11px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--muted);
+      background: color-mix(in srgb, var(--panel-strong), transparent 12%);
+      font-size: 12px;
+      font-weight: 760;
+    }
+
+    .hero h2 {
+      max-width: 700px;
+      margin: 18px 0 10px;
+      font-size: clamp(34px, 4.2vw, 58px);
+      line-height: 0.98;
+      font-weight: 820;
+      letter-spacing: 0;
+    }
+
+    .hero p {
+      max-width: 680px;
+      margin: 0;
+      color: var(--muted);
+      font-size: 15px;
+      line-height: 1.65;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 26px;
+    }
+
+    .stat {
+      min-height: 96px;
+      padding: 14px;
+      border: 1px solid var(--line);
+      border-radius: 17px;
+      background: color-mix(in srgb, var(--panel), transparent 10%);
+    }
+
+    .stat span {
+      color: var(--faint);
+      font-size: 11px;
+      font-weight: 760;
+      text-transform: uppercase;
+    }
+
+    .stat strong {
+      display: block;
+      margin-top: 10px;
+      font-size: 28px;
+      line-height: 1;
+      font-weight: 820;
+    }
+
+    .stat small {
+      display: block;
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.3;
+    }
+
+    .panel {
+      padding: 18px;
+    }
+
+    .panel + .panel {
+      margin-top: 18px;
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+
+    .panel-head h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 780;
+    }
+
+    .panel-head span {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .agent-table {
+      display: grid;
+      gap: 8px;
+    }
+
+    .agent-row {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr 0.8fr 1.2fr;
+      gap: 12px;
+      align-items: center;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: color-mix(in srgb, var(--panel), transparent 16%);
+    }
+
+    .agent-row.header {
+      color: var(--faint);
+      border: 0;
+      background: transparent;
+      font-size: 11px;
+      font-weight: 780;
+      text-transform: uppercase;
+    }
+
+    .agent-name {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+      gap: 10px;
+      font-weight: 760;
+    }
+
+    .agent-name span:last-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      width: fit-content;
+      min-height: 24px;
+      align-items: center;
+      border-radius: 999px;
+      padding: 0 9px;
+      color: var(--muted);
+      background: color-mix(in srgb, var(--ink), transparent 92%);
+      font-size: 12px;
+      font-weight: 720;
+    }
+
+    .pill.ok {
+      color: color-mix(in srgb, var(--green), #111827 24%);
+      background: color-mix(in srgb, var(--green), transparent 86%);
+    }
+
+    .pill.bad {
+      color: color-mix(in srgb, var(--red), #111827 20%);
+      background: color-mix(in srgb, var(--red), transparent 86%);
+    }
+
+    .metric-list {
+      display: grid;
+      gap: 10px;
+    }
+
+    .metric-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 12px;
+      align-items: center;
+      padding: 12px;
+      border-radius: 14px;
+      background: color-mix(in srgb, var(--panel), transparent 18%);
+    }
+
+    .metric-row span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .metric-row strong {
+      font-size: 16px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .timeline {
+      display: grid;
+      gap: 12px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .timeline li {
+      display: grid;
+      grid-template-columns: 14px minmax(0, 1fr);
+      gap: 10px;
+      align-items: start;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .timeline i {
+      width: 8px;
+      height: 8px;
+      margin-top: 6px;
+      border-radius: 999px;
+      background: var(--accent);
+      box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent), transparent 86%);
+    }
+
+    .empty {
+      padding: 22px;
+      border: 1px dashed var(--line);
+      border-radius: 16px;
+      color: var(--muted);
+      text-align: center;
+      font-size: 13px;
+    }
+
+    .toast {
+      position: fixed;
+      right: 28px;
+      bottom: 28px;
+      max-width: min(380px, calc(100vw - 56px));
+      padding: 13px 15px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      color: var(--ink);
+      background: var(--panel-strong);
+      box-shadow: var(--soft-shadow);
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity 180ms ease, transform 180ms ease;
+      pointer-events: none;
+      font-size: 13px;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @media (max-width: 980px) {
+      .app {
+        width: 100%;
+        min-height: 100vh;
+        margin: 0;
+        grid-template-columns: 1fr;
+        border-radius: 0;
+      }
+
+      .sidebar {
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .agent-list {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+
+      .sidebar-footer {
+        display: none;
+      }
+
+      .grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 680px) {
+      .main, .sidebar {
+        padding: 14px;
+      }
+
+      .toolbar {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .tool-row {
+        width: 100%;
+      }
+
+      .tool {
+        flex: 1;
+      }
+
+      .stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .agent-list {
+        grid-template-columns: 1fr;
+      }
+
+      .agent-row {
+        grid-template-columns: 1fr;
+      }
+
+      .agent-row.header {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" aria-label="AgentBridge navigation">
+      <div class="traffic" aria-hidden="true">
+        <span class="dot red"></span>
+        <span class="dot yellow"></span>
+        <span class="dot green"></span>
+      </div>
+
+      <div class="brand">
+        <div class="mark">AB</div>
+        <div>
+          <h1>AgentBridge</h1>
+          <p>Universal agent console</p>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Dashboard sections">
+        <a class="active" href="#overview">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 13h6V4H4v9Zm10 7h6V4h-6v16ZM4 20h6v-3H4v3Z"/></svg>
+          Overview
+        </a>
+        <a href="#agents">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M7 8h10M7 12h7M5 20l3-3h9a3 3 0 0 0 3-3V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v13Z"/></svg>
+          Agents
+        </a>
+        <a href="#telemetry">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 19V5M8 19v-7M12 19V8M16 19v-4M20 19V3"/></svg>
+          Telemetry
+        </a>
+        <a href="#settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.8 1.8 0 0 0 .36 1.98l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.8 1.8 0 0 0-1.98-.36 1.8 1.8 0 0 0-1.1 1.65V21a2 2 0 1 1-4 0v-.09A1.8 1.8 0 0 0 8.76 19.25a1.8 1.8 0 0 0-1.98.36l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.8 1.8 0 0 0 4.31 15a1.8 1.8 0 0 0-1.65-1.1H2.5a2 2 0 1 1 0-4h.16A1.8 1.8 0 0 0 4.31 8a1.8 1.8 0 0 0-.36-1.98l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.8 1.8 0 0 0 8.76 3.55a1.8 1.8 0 0 0 1.1-1.65V1.8a2 2 0 1 1 4 0v.1a1.8 1.8 0 0 0 1.1 1.65 1.8 1.8 0 0 0 1.98-.36l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.8 1.8 0 0 0 19.4 8c.35.97 1.05 1.1 1.65 1.1h.45a2 2 0 1 1 0 4h-.45A1.8 1.8 0 0 0 19.4 15Z"/></svg>
+          Settings
+        </a>
+      </nav>
+
+      <div class="agent-list-label">Connected agents</div>
+      <div class="agent-list" id="sideAgents">
+        <div class="empty">Loading agents...</div>
+      </div>
+
+      <div class="sidebar-footer">
+        <span>Operations endpoint</span>
+        <code>{{.ListenAddr}}</code>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="toolbar">
+        <div class="toolbar-title">
+          <strong>AgentBridge Console</strong>
+          <span>Rendered {{.RenderedAt}} · live data refreshes every 5 seconds</span>
+        </div>
+        <div class="tool-row">
+          <button class="tool" id="copyMetrics" type="button" title="Copy metrics endpoint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M8 8h10v12H8z"/><path d="M6 16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            Metrics
+          </button>
+          <button class="tool primary" id="refresh" type="button" title="Refresh dashboard data">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v6h-6"/></svg>
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      <section class="hero" id="overview">
+        <div class="status-line">
+          <span class="state-dot" id="heroDot"></span>
+          <span id="heroStatus">Checking runtime...</span>
+        </div>
+        <h2>One quiet place to watch every CLI agent.</h2>
+        <p>Monitor AgentBridge readiness, adapter health, session volume, and streaming activity without leaving the local operations server.</p>
+        <div class="stats" aria-label="Runtime summary">
+          <div class="stat">
+            <span>Readiness</span>
+            <strong id="statReady">...</strong>
+            <small id="statStorage">Storage pending</small>
+          </div>
+          <div class="stat">
+            <span>Agents</span>
+            <strong id="statAgents">0</strong>
+            <small id="statAgentDetail">No adapters loaded</small>
+          </div>
+          <div class="stat">
+            <span>Sessions</span>
+            <strong id="statSessions">0</strong>
+            <small>SQLite portable context</small>
+          </div>
+          <div class="stat">
+            <span>Active</span>
+            <strong id="statActive">0</strong>
+            <small>In-flight requests</small>
+          </div>
+        </div>
+      </section>
+
+      <div class="grid">
+        <section class="panel" id="agents">
+          <div class="panel-head">
+            <h3>Agent roster</h3>
+            <span id="agentUpdated">Waiting for data</span>
+          </div>
+          <div class="agent-table" id="agentTable">
+            <div class="empty">Loading adapter health...</div>
+          </div>
+        </section>
+
+        <div>
+          <section class="panel" id="telemetry">
+            <div class="panel-head">
+              <h3>Telemetry</h3>
+              <span>Prometheus</span>
+            </div>
+            <div class="metric-list" id="metricList">
+              <div class="metric-row"><span>Request total</span><strong id="metricRequests">0</strong></div>
+              <div class="metric-row"><span>Stream events</span><strong id="metricStreams">0</strong></div>
+              <div class="metric-row"><span>Active requests</span><strong id="metricActive">0</strong></div>
+              <div class="metric-row"><span>Stored sessions</span><strong id="metricSessions">0</strong></div>
+            </div>
+          </section>
+
+          <section class="panel" id="settings">
+            <div class="panel-head">
+              <h3>Runtime notes</h3>
+              <span>v0.5 dashboard</span>
+            </div>
+            <ul class="timeline">
+              <li><i></i><span>Dashboard path: <code>{{.DashboardPath}}</code></span></li>
+              <li><i></i><span>Readiness source: <code>{{.ReadinessPath}}</code></span></li>
+              <li><i></i><span>Metrics source: <code>{{.MetricsPath}}</code></span></li>
+              <li><i></i><span>SIGHUP reload applies routing weights and default strategy only.</span></li>
+            </ul>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const paths = {
+      readiness: "{{.ReadinessPath}}",
+      metrics: "{{.MetricsPath}}"
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const fmt = new Intl.NumberFormat();
+
+    function showToast(message) {
+      const toast = $("toast");
+      toast.textContent = message;
+      toast.classList.add("show");
+      window.clearTimeout(showToast.timer);
+      showToast.timer = window.setTimeout(() => toast.classList.remove("show"), 2200);
+    }
+
+    function dotClass(status, healthy) {
+      if (status === "ready" || healthy === true) return "state-dot ok";
+      if (status === "draining") return "state-dot warn";
+      return "state-dot bad";
+    }
+
+    function initials(name) {
+      return String(name || "agent").split(/[-_\s]+/).map((part) => part[0] || "").join("").slice(0, 2) || "A";
+    }
+
+    function renderAgents(agents) {
+      const side = $("sideAgents");
+      const table = $("agentTable");
+      if (!agents.length) {
+        side.innerHTML = '<div class="empty">No adapters registered</div>';
+        table.innerHTML = '<div class="empty">No adapter health data yet</div>';
+        return;
+      }
+
+      side.innerHTML = agents.map((agent, index) => `
+        <div class="agent-chip ${index === 0 ? "selected" : ""}">
+          <div class="avatar">${initials(agent.name)}</div>
+          <div>
+            <strong>${agent.name}</strong>
+            <span>${agent.enabled ? "enabled" : "disabled"} · ${agent.healthy ? "healthy" : "not ready"}</span>
+          </div>
+          <span class="${dotClass("", agent.healthy && agent.enabled)}"></span>
+        </div>
+      `).join("");
+
+      table.innerHTML = `
+        <div class="agent-row header">
+          <span>Name</span><span>Enabled</span><span>Health</span><span>Detail</span>
+        </div>
+        ${agents.map((agent) => `
+          <div class="agent-row">
+            <div class="agent-name"><span class="${dotClass("", agent.healthy && agent.enabled)}"></span><span>${agent.name}</span></div>
+            <span class="pill ${agent.enabled ? "ok" : ""}">${agent.enabled ? "enabled" : "disabled"}</span>
+            <span class="pill ${agent.healthy ? "ok" : "bad"}">${agent.healthy ? "healthy" : "not ready"}</span>
+            <span title="${agent.error || ""}">${agent.error || "No reported error"}</span>
+          </div>
+        `).join("")}
+      `;
+    }
+
+    function parseMetric(text, name) {
+      let total = 0;
+      for (const line of text.split("\n")) {
+        if (!line || line.startsWith("#") || !line.startsWith(name)) continue;
+        const value = Number(line.trim().split(/\s+/).pop());
+        if (Number.isFinite(value)) total += value;
+      }
+      return total;
+    }
+
+    async function refreshReadiness() {
+      const response = await fetch(paths.readiness, { cache: "no-store" });
+      const data = await response.json();
+      const agents = Array.isArray(data.adapters) ? data.adapters : [];
+      const enabled = agents.filter((agent) => agent.enabled).length;
+      const healthy = agents.filter((agent) => agent.enabled && agent.healthy).length;
+
+      $("heroDot").className = dotClass(data.status);
+      $("heroStatus").textContent = data.status === "ready" ? "Runtime ready" : `Runtime ${data.status || "not ready"}`;
+      $("statReady").textContent = data.status === "ready" ? "Ready" : "Hold";
+      $("statStorage").textContent = `Storage ${data.storage || "unknown"}`;
+      $("statAgents").textContent = fmt.format(agents.length);
+      $("statAgentDetail").textContent = `${healthy}/${enabled} enabled adapters healthy`;
+      $("agentUpdated").textContent = new Date().toLocaleTimeString();
+      renderAgents(agents);
+    }
+
+    async function refreshMetrics() {
+      const response = await fetch(paths.metrics, { cache: "no-store" });
+      const text = await response.text();
+      const requests = parseMetric(text, "agentbridge_requests_total");
+      const streams = parseMetric(text, "agentbridge_stream_events_total");
+      const active = parseMetric(text, "agentbridge_active_requests");
+      const sessions = parseMetric(text, "agentbridge_sessions_total");
+      $("metricRequests").textContent = fmt.format(requests);
+      $("metricStreams").textContent = fmt.format(streams);
+      $("metricActive").textContent = fmt.format(active);
+      $("metricSessions").textContent = fmt.format(sessions);
+      $("statActive").textContent = fmt.format(active);
+      $("statSessions").textContent = fmt.format(sessions);
+    }
+
+    async function refreshAll(manual = false) {
+      try {
+        await Promise.all([refreshReadiness(), refreshMetrics()]);
+        if (manual) showToast("Dashboard refreshed");
+      } catch (error) {
+        $("heroDot").className = "state-dot bad";
+        $("heroStatus").textContent = "Operations data unavailable";
+        if (manual) showToast(error.message || "Refresh failed");
+      }
+    }
+
+    $("refresh").addEventListener("click", () => refreshAll(true));
+    $("copyMetrics").addEventListener("click", async () => {
+      const url = new URL(paths.metrics, window.location.href).href;
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast("Metrics URL copied");
+      } catch {
+        showToast(url);
+      }
+    });
+
+    refreshAll();
+    window.setInterval(refreshAll, 5000);
+  </script>
+</body>
+</html>
